@@ -37,20 +37,15 @@ type completer struct {
 	mu   sync.Mutex
 	err  error
 	seen chan completion
-	// block, when not nil, holds every Completed call until it is closed.
-	block chan struct{}
 }
 
 func newCompleter() *completer { return &completer{seen: make(chan completion, 100)} }
 
 func (c *completer) Completed(_ context.Context, id string, r queue.Result) error {
 	c.mu.Lock()
-	err, block := c.err, c.block
+	err := c.err
 	c.mu.Unlock()
 	c.seen <- completion{id, r}
-	if block != nil {
-		<-block
-	}
 	return err
 }
 

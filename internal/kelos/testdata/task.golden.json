@@ -10,7 +10,7 @@
       "kelos.spe.quebec/mode": "model-free",
       "kelos.spe.quebec/profile": "image-build-runner"
     },
-    "name": "image-build-puckdb-push-0123456789ab",
+    "name": "image-build-puckdb-push-0123456789ab-26fb7bb1",
     "namespace": "kelos-agents"
   },
   "spec": {

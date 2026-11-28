@@ -9,6 +9,8 @@ package kelos
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +48,8 @@ const (
 	namePrefix = "image-build-"
 	// maxNameLength is a DNS label's.
 	maxNameLength = 63
+	// hashLength is how many hex digits of nameHash a Task name carries.
+	hashLength = 8
 )
 
 // dnsLabel is an RFC 1123 label.
@@ -191,18 +195,17 @@ func ref(b store.Build) string {
 	return b.Ref
 }
 
-// TaskName is image-build-<image>-<request id>, with -a<attempt> from the
-// second attempt on (a retried build's Task must differ from its earlier
-// attempt's, which may still exist), lowercase, cut to 63 characters by
-// shortening the image: the request id and the attempt suffix, which make
-// the name unique, are always kept whole. A name that is still no DNS
-// label is refused.
+// TaskName is image-build-<image>-<request id>-<hash>, lowercase, where
+// hash is the first hashLength hex digits of the SHA-256 of the image, the
+// request id and the attempt: image and id may both hold dashes, so the
+// readable part alone can be the same for two builds (app/p1-a2 attempt 1
+// and app/p1 attempt 2), and a retried build's Task must differ from its
+// earlier attempt's, which may still exist. The name is cut to 63
+// characters by shortening the image; the id and hash stay whole. A name
+// that is still no DNS label is refused.
 func TaskName(b store.Build) (string, error) {
 	image, id := strings.ToLower(b.Image), strings.ToLower(b.ID)
-	suffix := ""
-	if b.Attempt > 1 {
-		suffix = fmt.Sprintf("-a%d", b.Attempt)
-	}
+	suffix := "-" + nameHash(b)
 	room := maxNameLength - len(namePrefix) - len("-") - len(id) - len(suffix)
 	if room < 1 {
 		return "", fmt.Errorf("task name of build %q attempt %d would exceed %d characters", b.ID, b.Attempt, maxNameLength)
@@ -215,4 +218,12 @@ func TaskName(b store.Build) (string, error) {
 		return "", fmt.Errorf("task name %q is not a DNS label", name)
 	}
 	return name, nil
+}
+
+// nameHash identifies a build's attempt in its Task name. The fields are
+// NUL-separated, a byte none of them holds, so distinct triples hash
+// distinct inputs; attempts below 1 count as 1, as the store does.
+func nameHash(b store.Build) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", b.Image, b.ID, max(b.Attempt, 1))))
+	return hex.EncodeToString(sum[:])[:hashLength]
 }

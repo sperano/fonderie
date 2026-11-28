@@ -29,8 +29,8 @@ its Task watch, then stops accepting HTTP, lets in-flight requests finish for up
 to 10 s, closes the database and exits 0, or 1 when the 10 s limit cuts
 them off: keep `terminationGracePeriodSeconds` above 40 s. The HTTP server
 failing stops the scheduler the same way, and the Task watch failing to
-start stops HTTP; `serve` then exits 1. Each Kubernetes call is bounded to
-30 s.
+start stops HTTP; `serve` then exits 1. Each create, get, delete and list
+of a Task is bounded to 30 s; the Task watch is not.
 
 At start `serve` watches the Tasks it owns and, once the watch holds them,
 lists them and reconciles the `running` builds with them (a build whose
@@ -106,10 +106,12 @@ it plus 10 minutes fits a Go duration), without `metadata.name`,
 
 To each Task fonderie adds only:
 
-- `metadata.name`: `image-build-<image>-<build id>`, with `-a<attempt>`
-  from the second attempt of a retried build on, lowercase, cut to 63
-  characters by shortening the image, so the build id and the attempt
-  suffix stay whole (a build id starts and ends with a letter or digit);
+- `metadata.name`: `image-build-<image>-<build id>-<hash>`, lowercase,
+  where `<hash>` is the first 8 hex digits of the SHA-256 of
+  `<image>\0<build id>\0<attempt>`, so two builds, or two attempts of one,
+  never share a name through the dashes their image and id may hold; cut
+  to 63 characters by shortening the image, so the build id and the hash
+  stay whole;
 - `metadata.namespace`: `FONDERIE_KELOS_NAMESPACE`;
 - labels `fonderie.spe.quebec/build: <build id>`,
   `fonderie.spe.quebec/image: <image>`, `fonderie.spe.quebec/attempt:

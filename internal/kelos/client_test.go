@@ -50,7 +50,7 @@ func getTask(t *testing.T, fake *dynamicfake.FakeDynamicClient, name string) (*u
 func TestStartCreatesTheRenderedTask(t *testing.T) {
 	c, fake := newTestClient(t)
 	name, err := c.Start(context.Background(), sampleBuild())
-	if err != nil || name != "image-build-puckdb-push-0123456789ab" {
+	if err != nil || name != "image-build-puckdb-push-0123456789ab-26fb7bb1" {
 		t.Fatalf("Start = %q, %v", name, err)
 	}
 	got, err := getTask(t, fake, name)
@@ -77,27 +77,27 @@ func TestStartAdoptsTheSameBuildsTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	name, err := c.Start(ctx, sampleBuild())
-	if err != nil || name != "image-build-puckdb-push-0123456789ab" {
+	if err != nil || name != "image-build-puckdb-push-0123456789ab-26fb7bb1" {
 		t.Fatalf("second Start = %q, %v, want the same name and no error", name, err)
 	}
 }
 
 func TestStartRefusesAnotherBuildsTask(t *testing.T) {
-	other := ownedTask("image-build-puckdb-push-0123456789ab", "other", "")
+	other := ownedTask("image-build-puckdb-push-0123456789ab-26fb7bb1", "other", "")
 	c, _ := newTestClient(t, other)
 	_, err := c.Start(context.Background(), sampleBuild())
-	want := `task image-build-puckdb-push-0123456789ab exists for build "other" attempt "1", not "push-0123456789ab" attempt "1"`
+	want := `task image-build-puckdb-push-0123456789ab-26fb7bb1 exists for build "other" attempt "1", not "push-0123456789ab" attempt "1"`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
 
 func TestStartRefusesTheSameBuildsTaskOfAnotherAttempt(t *testing.T) {
-	retried := ownedTask("image-build-puckdb-push-0123456789ab", "push-0123456789ab", "")
+	retried := ownedTask("image-build-puckdb-push-0123456789ab-26fb7bb1", "push-0123456789ab", "")
 	retried.SetLabels(map[string]string{LabelBuild: "push-0123456789ab", LabelAttempt: "2"})
 	c, _ := newTestClient(t, retried)
 	_, err := c.Start(context.Background(), sampleBuild())
-	want := `task image-build-puckdb-push-0123456789ab exists for build "push-0123456789ab" attempt "2", not "push-0123456789ab" attempt "1"`
+	want := `task image-build-puckdb-push-0123456789ab-26fb7bb1 exists for build "push-0123456789ab" attempt "2", not "push-0123456789ab" attempt "1"`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
@@ -135,7 +135,7 @@ func (d *deadlines) List(ctx context.Context, o metav1.ListOptions) (*unstructur
 	return d.ResourceInterface.List(ctx, o)
 }
 
-func TestEveryTaskCallIsBoundedByTheCallTimeout(t *testing.T) {
+func TestEveryClientTaskCallIsBoundedByTheCallTimeout(t *testing.T) {
 	c, _ := newTestClient(t)
 	d := &deadlines{ResourceInterface: c.tasks, calls: map[string]bool{}}
 	c.tasks = d
@@ -148,11 +148,23 @@ func TestEveryTaskCallIsBoundedByTheCallTimeout(t *testing.T) {
 	if _, err := c.ListOwned(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Stop(ctx, "image-build-puckdb-push-0123456789ab"); err != nil {
+	if err := c.Stop(ctx, "image-build-puckdb-push-0123456789ab-26fb7bb1"); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]bool{"create": true, "get": true, "delete": true, "list": true}
 	if !maps.Equal(d.calls, want) {
+		t.Fatalf("calls with a bounded deadline = %v, want %v", d.calls, want)
+	}
+}
+
+func TestObserverListIsBoundedByTheCallTimeout(t *testing.T) {
+	c, _ := newTestClient(t)
+	d := &deadlines{ResourceInterface: c.tasks, calls: map[string]bool{}}
+	c.tasks = d
+	if _, err := c.ownedListWatch().ListWithContext(context.Background(), metav1.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]bool{"list": true}; !maps.Equal(d.calls, want) {
 		t.Fatalf("calls with a bounded deadline = %v, want %v", d.calls, want)
 	}
 }
@@ -163,7 +175,7 @@ func TestStartReturnsACreateError(t *testing.T) {
 		return true, nil, apierrors.NewForbidden(TaskResource.GroupResource(), "x", errors.New("denied by policy"))
 	})
 	_, err := c.Start(context.Background(), sampleBuild())
-	if !apierrors.IsForbidden(err) || !strings.HasPrefix(err.Error(), "create task image-build-puckdb-push-0123456789ab: ") {
+	if !apierrors.IsForbidden(err) || !strings.HasPrefix(err.Error(), "create task image-build-puckdb-push-0123456789ab-26fb7bb1: ") {
 		t.Fatalf("err = %v, want the Forbidden create error", err)
 	}
 }

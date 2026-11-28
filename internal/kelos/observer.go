@@ -53,8 +53,17 @@ type Observer struct {
 
 // NewObserver returns an observer of c's Tasks reporting to completer.
 func (c *Client) NewObserver(completer Completer, clock Clock, log *slog.Logger) *Observer {
-	lw := &cache.ListWatch{
+	inf := cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(c.ownedListWatch(), c.dyn), &unstructured.Unstructured{}, resyncPeriod, cache.Indexers{})
+	return &Observer{client: c, completer: completer, clock: clock, log: log, informer: inf}
+}
+
+// ownedListWatch lists and watches the Tasks carrying LabelBuild. Each list
+// is bounded by apiCallTimeout; the watch is long-lived and is not.
+func (c *Client) ownedListWatch() *cache.ListWatch {
+	return &cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
+			ctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+			defer cancel()
 			opts.LabelSelector = LabelBuild
 			return c.tasks.List(ctx, opts)
 		},
@@ -63,8 +72,6 @@ func (c *Client) NewObserver(completer Completer, clock Clock, log *slog.Logger)
 			return c.tasks.Watch(ctx, opts)
 		},
 	}
-	inf := cache.NewSharedIndexInformer(cache.ToListWatcherWithWatchListSemantics(lw, c.dyn), &unstructured.Unstructured{}, resyncPeriod, cache.Indexers{})
-	return &Observer{client: c, completer: completer, clock: clock, log: log, informer: inf}
 }
 
 // Run watches until ctx is done, then returns once the informer and its

@@ -211,25 +211,27 @@ func TestParseTemplateRefuses(t *testing.T) {
 	}
 }
 
+// The hashes below are the first 8 hex digits of
+// printf '%s\0%s\0%s' <image> <id> <attempt> | sha256sum.
 func TestTaskName(t *testing.T) {
 	cases := []struct {
 		image, id string
 		attempt   int
 		want      string
 	}{
-		{"puckdb", "push-0123456789ab", 1, "image-build-puckdb-push-0123456789ab"},
-		{"puckdb", "push-0123456789ab", 0, "image-build-puckdb-push-0123456789ab"},
-		{"puckdb", "push-0123456789ab", 2, "image-build-puckdb-push-0123456789ab-a2"},
-		{"Gordon", "Req-1", 1, "image-build-gordon-req-1"},
-		// 12 + 20 + 1 + 30 = 63: fits.
+		{"puckdb", "push-0123456789ab", 1, "image-build-puckdb-push-0123456789ab-26fb7bb1"},
+		// Attempt 0 is attempt 1, as the store counts it.
+		{"puckdb", "push-0123456789ab", 0, "image-build-puckdb-push-0123456789ab-26fb7bb1"},
+		{"puckdb", "push-0123456789ab", 2, "image-build-puckdb-push-0123456789ab-dc77a84d"},
+		{"Gordon", "Req-1", 1, "image-build-gordon-req-1-8c93433a"},
+		// 12 + 11 + 1 + 30 + 9 = 63: the image is cut, the id and hash kept.
 		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 1,
-			"image-build-abcdefghijklmnopqrst-012345678901234567890123456789"},
-		// The id and the attempt suffix are kept, the image cut.
-		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 3,
-			"image-build-abcdefghijklmnopq-012345678901234567890123456789-a3"},
+			"image-build-abcdefghijk-012345678901234567890123456789-bddcfb3e"},
+		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 12,
+			"image-build-abcdefghijk-012345678901234567890123456789-a48c04eb"},
 		// A cut landing on a dash drops it.
-		{"abcdefghijklmno-qrst", "012345678901234567890123456789", 12,
-			"image-build-abcdefghijklmno-012345678901234567890123456789-a12"},
+		{"abcdefghij-lmnop", "012345678901234567890123456789", 1,
+			"image-build-abcdefghij-012345678901234567890123456789-ff9eb330"},
 	}
 	for _, c := range cases {
 		got, err := TaskName(store.Build{Image: c.image, ID: c.id, Attempt: c.attempt})
@@ -242,17 +244,26 @@ func TestTaskName(t *testing.T) {
 	}
 }
 
-func TestTaskNameKeepsIDsDifferingInTheirLastCharacterApart(t *testing.T) {
-	const image = "abcdefghijklmnopqrst"
-	a, errA := TaskName(store.Build{Image: image, ID: "012345678901234567890123456781", Attempt: 2})
-	b, errB := TaskName(store.Build{Image: image, ID: "012345678901234567890123456782", Attempt: 2})
-	if errA != nil || errB != nil || a == b {
-		t.Fatalf("TaskName = %q, %v and %q, %v, want two names", a, errA, b, errB)
+// Image and id may both hold dashes: builds whose readable parts join to
+// the same text still get distinct names.
+func TestTaskNameKeepsBuildsWithTheSameReadablePartApart(t *testing.T) {
+	cases := map[string][2]store.Build{
+		"attempt-like id":   {{Image: "app", ID: "p1-a2", Attempt: 1}, {Image: "app", ID: "p1", Attempt: 2}},
+		"dash moved":        {{Image: "gordon", ID: "app-1", Attempt: 1}, {Image: "gordon-app", ID: "1", Attempt: 1}},
+		"cut image":         {{Image: "abcdefghijklmnopqrst", ID: "012345678901234567890123456789", Attempt: 1}, {Image: "abcdefghijklmnopqrsu", ID: "012345678901234567890123456789", Attempt: 1}},
+		"last id character": {{Image: "abcdefghijklmnopqrst", ID: "012345678901234567890123456781", Attempt: 2}, {Image: "abcdefghijklmnopqrst", ID: "012345678901234567890123456782", Attempt: 2}},
+	}
+	for name, c := range cases {
+		a, errA := TaskName(c[0])
+		b, errB := TaskName(c[1])
+		if errA != nil || errB != nil || a == b {
+			t.Errorf("%s: TaskName = %q, %v and %q, %v, want two names", name, a, errA, b, errB)
+		}
 	}
 }
 
 func TestTaskNameRefusesAnIDLeavingNoRoomForTheImage(t *testing.T) {
-	id := strings.Repeat("a", maxNameLength-len(namePrefix)-len("-"))
+	id := strings.Repeat("a", maxNameLength-len(namePrefix)-len("-")-len("-")-hashLength)
 	_, err := TaskName(store.Build{Image: "gordon", ID: id, Attempt: 1})
 	want := `task name of build "` + id + `" attempt 1 would exceed 63 characters`
 	if err == nil || err.Error() != want {
@@ -262,7 +273,7 @@ func TestTaskNameRefusesAnIDLeavingNoRoomForTheImage(t *testing.T) {
 
 func TestTaskNameRefusesANonDNSLabel(t *testing.T) {
 	_, err := TaskName(store.Build{Image: "my_image", ID: "r1", Attempt: 1})
-	if err == nil || err.Error() != `task name "image-build-my_image-r1" is not a DNS label` {
+	if err == nil || err.Error() != `task name "image-build-my_image-r1-9250537d" is not a DNS label` {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -271,7 +282,7 @@ func TestRenderRefusesANonDNSLabel(t *testing.T) {
 	b := sampleBuild()
 	b.Image = "a.b"
 	_, err := loadTestTemplate(t).Render(b)
-	if err == nil || err.Error() != `task name "image-build-a.b-push-0123456789ab" is not a DNS label` {
+	if err == nil || err.Error() != `task name "image-build-a.b-push-0123456789ab-7a794ed9" is not a DNS label` {
 		t.Fatalf("err = %v", err)
 	}
 }

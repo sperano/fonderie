@@ -181,8 +181,8 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	close(c.release)
 	select {
 	case name := <-c.created:
-		if name != "image-build-gordon-q1" {
-			t.Fatalf("created %s, want image-build-gordon-q1", name)
+		if name != "image-build-gordon-q1-622925f9" {
+			t.Fatalf("created %s, want image-build-gordon-q1-622925f9", name)
 		}
 	case <-time.After(waitTimeout):
 		t.Fatal("no Task created")
@@ -200,7 +200,7 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 		t.Fatal("serve did not stop")
 	}
 	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "image-build-gordon-lost1")
-	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1")
+	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1-622925f9")
 	// The observer's list (from resourceVersion 0) came before Recover's.
 	c.mu.Lock()
 	defer c.mu.Unlock()
