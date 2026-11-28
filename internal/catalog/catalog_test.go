@@ -32,6 +32,21 @@ func TestLoadFileReadsTheRenderedCatalogue(t *testing.T) {
 	}
 }
 
+func TestImagesListsEveryEntryByName(t *testing.T) {
+	c := loadTestdata(t)
+	images := c.Images()
+	var names []string
+	for _, img := range images {
+		names = append(names, img.Name)
+		if looked, err := c.Lookup(img.Name, img.Environment); err != nil || !reflect.DeepEqual(looked, img) {
+			t.Errorf("Images() entry %s differs from Lookup: %v", img.Name, err)
+		}
+	}
+	if !reflect.DeepEqual(names, c.Names()) {
+		t.Fatalf("Images() names = %v, want %v", names, c.Names())
+	}
+}
+
 func TestLoadFileTypesACoalescingImageWithChecks(t *testing.T) {
 	img, err := loadTestdata(t).Lookup("vigie", "hollingsworth")
 	if err != nil {

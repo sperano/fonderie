@@ -79,6 +79,15 @@ var ErrExists = errors.New("build already exists")
 // ErrInvalid refuses a build or a state outside the schema's vocabulary.
 var ErrInvalid = errors.New("invalid build")
 
+// ErrConflict refuses a write that would break a queue invariant: a second
+// running build of a key, or a second pending branch-head row of a key and
+// branch.
+var ErrConflict = errors.New("build conflicts with another")
+
+// pkeyConstraint is the primary key's name: a duplicate id, not a broken
+// queue invariant.
+const pkeyConstraint = "builds_pkey"
+
 // Build is one row of the builds table. Empty strings and nil pointers are
 // NULL in the optional columns.
 type Build struct {
@@ -104,6 +113,12 @@ type Build struct {
 	Attempt int
 	Result  json.RawMessage
 	Reason  string
+	// FirstSeenAt is when a branch-head row's first request arrived; nil
+	// for a manual build.
+	FirstSeenAt *time.Time
+	// MergedIDs are the request ids coalesced into this row, oldest
+	// first; nil when none.
+	MergedIDs []string
 }
 
 // Validate checks the fields the schema constrains.
@@ -124,11 +139,16 @@ func (b Build) Validate() error {
 	case b.Result != nil && !json.Valid(b.Result):
 		return fmt.Errorf("%w %s: result is not JSON", ErrInvalid, b.ID)
 	}
+	for _, m := range b.MergedIDs {
+		if !idPattern.MatchString(m) {
+			return fmt.Errorf("%w %s: merged id %q must be 1 to %d of [a-z0-9-]", ErrInvalid, b.ID, m, MaxIDLength)
+		}
+	}
 	return nil
 }
 
 const buildColumns = `id, image, environment, kind, ref, branch, sha, state, requested_by,
-	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason`
+	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason, first_seen_at, merged_ids`
 
 // Insert stores a new build; ErrExists when its id is taken.
 func (s *Store) Insert(ctx context.Context, b Build) error {
@@ -142,14 +162,11 @@ func (s *Store) Insert(ctx context.Context, b Build) error {
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO builds (`+buildColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, coalesce($12, now()),
-			$13, $14, $15, $16, $17, $18)`,
+			$13, $14, $15, $16, $17, $18, $19, $20)`,
 		b.ID, b.Image, b.Environment, b.Kind, b.Ref, null(b.Branch), null(b.SHA), b.State,
 		b.RequestedBy, b.Source, b.NotBefore, created, b.StartedAt, b.FinishedAt,
-		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason))
-	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == uniqueViolation {
-		return fmt.Errorf("%w: %s", ErrExists, b.ID)
-	}
-	return err
+		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason), b.FirstSeenAt, ids(b.MergedIDs))
+	return uniqueErr(err, b.ID)
 }
 
 // Get returns the build with id; ErrNotFound without one.
@@ -169,7 +186,7 @@ func (s *Store) Get(ctx context.Context, id string) (Build, error) {
 // running), oldest first.
 func (s *Store) ListActive(ctx context.Context) ([]Build, error) {
 	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM builds
-		WHERE state = ANY($1) ORDER BY created_at, id`, ActiveStates)
+		WHERE state = ANY($1) ORDER BY created_at, id COLLATE "C"`, ActiveStates)
 	if err != nil {
 		return nil, err
 	}
@@ -202,12 +219,37 @@ func scanBuild(row pgx.CollectableRow) (Build, error) {
 	var result []byte
 	err := row.Scan(&b.ID, &b.Image, &b.Environment, &b.Kind, &b.Ref, &branch, &sha, &b.State,
 		&b.RequestedBy, &b.Source, &b.NotBefore, &b.CreatedAt, &b.StartedAt, &b.FinishedAt,
-		&taskName, &b.Attempt, &result, &reason)
+		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs)
+	if len(b.MergedIDs) == 0 {
+		b.MergedIDs = nil
+	}
 	b.Branch, b.SHA, b.TaskName, b.Reason = deref(branch), deref(sha), deref(taskName), deref(reason)
 	if result != nil {
 		b.Result = json.RawMessage(result)
 	}
 	return b, err
+}
+
+// uniqueErr turns a duplicate id into ErrExists and a broken queue
+// invariant (the unique indexes of migration 0002) into ErrConflict.
+func uniqueErr(err error, id string) error {
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	switch {
+	case !ok || pgErr.Code != uniqueViolation:
+		return err
+	case pgErr.ConstraintName == pkeyConstraint:
+		return fmt.Errorf("%w: %s", ErrExists, id)
+	default:
+		return fmt.Errorf("%w: %s (%s)", ErrConflict, id, pgErr.ConstraintName)
+	}
+}
+
+// ids is merged_ids as the NOT NULL column wants it.
+func ids(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
 }
 
 func null(s string) *string {
