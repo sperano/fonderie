@@ -9,9 +9,10 @@ import (
 	"github.com/sperano/fonderie/internal/store"
 )
 
-// startCleanupTimeout bounds, each on its own, the store calls that record
-// or undo a Start once it returned and the Stop of a Task no row owns: a
-// slow store must not leave that Stop no time.
+// startCleanupTimeout is the budget, once a Start returned, of the store
+// calls that record or undo it (all sharing one budget) and, separately,
+// of the Stop of a Task no row owns: a slow store must not leave that Stop
+// no time.
 const startCleanupTimeout = 30 * time.Second
 
 // start creates the Task of b, a row claimKey marked running, without
@@ -23,8 +24,8 @@ const startCleanupTimeout = 30 * time.Second
 // row still waiting for its Task back to queued.
 //
 // What follows Start runs under its own context, detached from ctx's
-// cancellation and bounded by s.cleanupTimeout, the store calls and the
-// orphan Stop each with a budget of their own: a shutdown that cancels
+// cancellation and bounded by s.cleanupTimeout: the store calls share one
+// budget and the orphan Stop has its own. A shutdown that cancels
 // ctx while the Task starts must not leave the Task unrecorded and
 // unstopped, nor the key claimed by a start that failed.
 func (s *Scheduler) start(ctx context.Context, b store.Build) error {
