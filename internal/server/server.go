@@ -84,8 +84,9 @@ type Server struct {
 	streams streams
 	// snaps shares the reads of the queues between the streams.
 	snaps *snapshots
-	// wallNow sets the event frames' write deadlines: the network's clock,
-	// never a test's Now.
+	// wallNow sets the event frames' write deadlines. It is time.Now, not
+	// Options.Now, because the connection's deadlines run on the real clock;
+	// tests replace it to check the deadlines set.
 	wallNow func() time.Time
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/sperano/fonderie/internal/queue"
 )
@@ -83,8 +84,10 @@ func TestSnapshotsShareTheNextReadBetweenWaiters(t *testing.T) {
 func TestSnapshotsCallerLeavingKeepsTheSharedRead(t *testing.T) {
 	b, sn := newBlockingReads()
 	ctx, cancel := context.WithCancel(context.Background())
+	before := time.Now()
 	first := goGet(ctx, sn)
 	readCtx := receive(t, b.started, "read 1")
+	after := time.Now()
 	receive(t, b.waited, "first waiting")
 	cancel()
 	if g := receive(t, first, "get of the caller that left"); !errors.Is(g.err, context.Canceled) {
@@ -93,8 +96,15 @@ func TestSnapshotsCallerLeavingKeepsTheSharedRead(t *testing.T) {
 	if err := readCtx.Err(); err != nil {
 		t.Fatalf("read context ended with its caller: %v", err)
 	}
-	if _, ok := readCtx.Deadline(); !ok {
+	deadline, ok := readCtx.Deadline()
+	if !ok {
 		t.Fatal("read context has no deadline, want snapshotTimeout")
+	}
+	// The read starts between before and after, so its deadline is
+	// snapshotTimeout past a time in that window.
+	if deadline.Before(before.Add(snapshotTimeout)) || deadline.After(after.Add(snapshotTimeout)) {
+		t.Fatalf("read deadline = %v, want snapshotTimeout (%v) past a time in [%v, %v]",
+			deadline, snapshotTimeout, before, after)
 	}
 	b.release <- nil
 	second := goGet(context.Background(), sn)
