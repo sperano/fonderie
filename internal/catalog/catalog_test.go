@@ -77,7 +77,10 @@ func TestLoadKeepsExplicitTimings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, _ := c.Lookup("sample", "hollingsworth")
+	img, err := c.Lookup("sample", "hollingsworth")
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := [3]int{img.OnPush.QuietSeconds, img.OnPush.MaxWaitSeconds, img.OnPush.MaxAttempts}
 	if got != [3]int{10, 20, 1} {
 		t.Fatalf("timings = %v, want [10 20 1]", got)
@@ -89,9 +92,30 @@ func TestLoadLeavesOnPushNilWithoutIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, _ := c.Lookup("sample", "hollingsworth")
+	img, err := c.Lookup("sample", "hollingsworth")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if img.OnPush != nil {
 		t.Fatalf("OnPush = %+v, want nil", *img.OnPush)
+	}
+}
+
+func TestLoadNamesTheFirstInvalidImageInNameOrder(t *testing.T) {
+	const invalidImages = 10
+	entries := make(map[string]any, invalidImages)
+	for i := range invalidImages {
+		e := sample()
+		e["repository"] = "no-slash"
+		entries[string(rune('a'+i))] = e
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Load(data)
+	if err == nil || !strings.HasPrefix(err.Error(), `catalogue: image "a": `) {
+		t.Fatalf("err = %v, want it to name image a", err)
 	}
 }
 

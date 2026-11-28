@@ -31,7 +31,7 @@ database change.
   gofmt -l .            # prints nothing
   go vet ./...
   staticcheck ./...
-  scripts/test-postgres.sh -race   # go test -race ./... with a database
+  scripts/test-postgres.sh -race ./...   # go test -race ./... with a database
   ```
 
   `scripts/test-postgres.sh` needs `initdb` and `pg_ctl` on `PATH` (or

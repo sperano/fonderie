@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  STATICCHECK_VERSION: v0.8.2
+
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -35,7 +38,7 @@ jobs:
       - name: vet
         run: go vet ./...
       - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+        run: go run honnef.co/go/tools/cmd/staticcheck@${{ env.STATICCHECK_VERSION }} ./...
       - name: test
         run: go test -race ./...
 

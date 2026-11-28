@@ -13,13 +13,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// MaxIDLength bounds a request id: the Kelos Task is named after it.
+// MaxIDLength bounds a request id: the Kelos Task is named after it, so an
+// id is lowercase, as Kubernetes object names are.
 const MaxIDLength = 30
 
 // uniqueViolation is Postgres' SQLSTATE for a duplicate key.
 const uniqueViolation = "23505"
 
-var idPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,30}$`)
+var idPattern = regexp.MustCompile(`^[a-z0-9-]{1,30}$`)
 
 // Kind says how a build's ref is chosen.
 type Kind string
@@ -109,7 +110,7 @@ type Build struct {
 func (b Build) Validate() error {
 	switch {
 	case !idPattern.MatchString(b.ID):
-		return fmt.Errorf("%w: id %q must be 1 to %d of [A-Za-z0-9-]", ErrInvalid, b.ID, MaxIDLength)
+		return fmt.Errorf("%w: id %q must be 1 to %d of [a-z0-9-]", ErrInvalid, b.ID, MaxIDLength)
 	case b.Image == "" || b.Environment == "" || b.Ref == "" || b.RequestedBy == "":
 		return fmt.Errorf("%w %s: image, environment, ref and requested_by are required", ErrInvalid, b.ID)
 	case !slices.Contains(kinds, b.Kind):

@@ -19,6 +19,12 @@ const (
 	ShutdownTimeout = 10 * time.Second
 	// readHeaderTimeout bounds a client sending its request headers.
 	readHeaderTimeout = 10 * time.Second
+	// readTimeout bounds reading a whole request; the probes have no body.
+	readTimeout = 10 * time.Second
+	// writeTimeout bounds a response; it outlasts ReadyTimeout.
+	writeTimeout = 3 * ReadyTimeout
+	// idleTimeout closes a keep-alive connection left unused.
+	idleTimeout = 60 * time.Second
 )
 
 // Pinger checks the database: store.Store's Ping (SELECT 1).
@@ -67,15 +73,25 @@ func writeText(w http.ResponseWriter, status int, body string) {
 	_, _ = w.Write([]byte(body + "\n"))
 }
 
-// Serve serves on ln until ctx is done (SIGTERM in main), then shuts down
-// gracefully: it stops accepting, lets in-flight requests finish within
-// ShutdownTimeout and returns nil. A listener failure is returned.
-func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	srv := &http.Server{
+// httpServer is the server Serve runs. Its requests' context is ctx without
+// its cancellation, so SIGTERM does not cut short a request in flight.
+func (s *Server) httpServer(ctx context.Context) *http.Server {
+	return &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return context.WithoutCancel(ctx) },
 	}
+}
+
+// Serve serves on ln until ctx is done (SIGTERM in main), then shuts down
+// gracefully: it stops accepting, lets in-flight requests finish within
+// ShutdownTimeout and returns nil, or the shutdown error when requests
+// outlast it. A listener failure is returned.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	srv := s.httpServer(ctx)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	select {

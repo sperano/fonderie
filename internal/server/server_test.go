@@ -73,16 +73,42 @@ func TestProbesRefuseOtherMethods(t *testing.T) {
 	}
 }
 
-// blockingDB holds Ping until released, to keep a request in flight.
+// blockingDB holds Ping until released, to keep a request in flight, then
+// fails it when the request's context was cancelled meanwhile.
 type blockingDB struct {
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (b *blockingDB) Ping(context.Context) error {
+func (b *blockingDB) Ping(ctx context.Context) error {
 	close(b.entered)
 	<-b.release
-	return nil
+	return ctx.Err()
+}
+
+// stepTimeout bounds each wait of the shutdown test, so a stuck step fails
+// it instead of hanging until the package timeout.
+const stepTimeout = 5 * time.Second
+
+func receive[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(stepTimeout):
+		t.Fatalf("no %s within %v", what, stepTimeout)
+		var zero T
+		return zero
+	}
+}
+
+func TestHTTPServerTimeouts(t *testing.T) {
+	srv := New(&fakeDB{}, discard()).httpServer(context.Background())
+	got := [4]time.Duration{srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout}
+	want := [4]time.Duration{10 * time.Second, 10 * time.Second, 6 * time.Second, time.Minute}
+	if got != want {
+		t.Fatalf("timeouts (read header, read, write, idle) = %v, want %v", got, want)
+	}
 }
 
 func TestServeShutsDownGracefully(t *testing.T) {
@@ -111,15 +137,15 @@ func TestServeShutsDownGracefully(t *testing.T) {
 		body, err := io.ReadAll(resp.Body)
 		answered <- answer{resp.StatusCode, string(body), err}
 	}()
-	<-db.entered
+	receive(t, db.entered, "readiness ping")
 	stop()
 	close(db.release)
 
-	a := <-answered
+	a := receive(t, answered, "answer")
 	if a.err != nil || a.status != http.StatusOK || a.body != "ok\n" {
-		t.Fatalf("in-flight request = %d %q %v, want 200 ok", a.status, a.body, a.err)
+		t.Fatalf("in-flight request = %d %q %v, want 200 ok (its context not cancelled)", a.status, a.body, a.err)
 	}
-	if err := <-served; err != nil {
+	if err := receive(t, served, "Serve return"); err != nil {
 		t.Fatalf("Serve = %v, want nil after shutdown", err)
 	}
 	if conn, err := net.Dial("tcp", ln.Addr().String()); err == nil {

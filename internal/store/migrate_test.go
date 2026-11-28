@@ -2,6 +2,8 @@ package store
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"testing"
 	"testing/fstest"
 )
@@ -13,16 +15,25 @@ func TestLatestVersionCountsTheEmbeddedMigrations(t *testing.T) {
 }
 
 func TestLoadMigrationsOrdersByNumber(t *testing.T) {
-	fsys := fstest.MapFS{
-		"migrations/0002_b.sql": {Data: []byte("B")},
-		"migrations/0001_a.sql": {Data: []byte("A")},
+	// Unpadded names: ReadDir lists 10_ before 2_, so only the numeric sort
+	// puts them in order.
+	const count = 10
+	fsys := fstest.MapFS{}
+	for v := 1; v <= count; v++ {
+		fsys[fmt.Sprintf("migrations/%d_m.sql", v)] = &fstest.MapFile{Data: []byte(strconv.Itoa(v))}
 	}
 	ms, err := loadMigrations(fsys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) != 2 || ms[0].name != "0001_a.sql" || ms[0].sql != "A" || ms[1].version != 2 {
-		t.Fatalf("migrations = %+v", ms)
+	if len(ms) != count {
+		t.Fatalf("got %d migrations, want %d", len(ms), count)
+	}
+	for i, m := range ms {
+		want := i + 1
+		if m.version != want || m.name != fmt.Sprintf("%d_m.sql", want) || m.sql != strconv.Itoa(want) {
+			t.Fatalf("migration %d = %+v, want version %d", i, m, want)
+		}
 	}
 }
 

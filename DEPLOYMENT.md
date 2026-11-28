@@ -24,7 +24,8 @@ rollout.
 
 Exit codes: 0 success, 1 failure (logged as JSON on stderr with the cause),
 2 usage (no or an unknown subcommand). On SIGTERM `serve` stops accepting,
-lets in-flight requests finish for up to 10 s and exits 0: keep
+lets in-flight requests finish for up to 10 s and exits 0, or 1 when the
+10 s limit cuts them off: keep
 `terminationGracePeriodSeconds` above that.
 
 ## Ports and probes

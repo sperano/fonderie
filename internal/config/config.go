@@ -41,6 +41,9 @@ const (
 	DefaultBuilderProbeInterval = time.Minute
 )
 
+// maxPort is the highest TCP port.
+const maxPort = 65535
+
 // namespacePattern is a Kubernetes namespace name (an RFC 1123 label).
 var namespacePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -118,10 +121,21 @@ func checkListen(addr string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %q is not host:port", EnvListen, addr)
 	}
-	if n, err := strconv.Atoi(port); err != nil || n < 0 || n > 65535 {
+	if n, err := strconv.Atoi(port); err != nil || !allDigits(port) || n > maxPort {
 		return fmt.Errorf("%s: %q has no valid port", EnvListen, addr)
 	}
 	return nil
+}
+
+// allDigits reports whether s is a non-empty run of ASCII digits: Atoi also
+// takes a sign, which no port has.
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // optionalFile returns the path a variable names, after checking the file.

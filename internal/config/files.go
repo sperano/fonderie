@@ -77,7 +77,7 @@ func parseServers(raw string) (map[string]string, error) {
 
 func validTCPAddress(addr string) bool {
 	u, err := url.Parse(addr)
-	if err != nil || u.Scheme != "tcp" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "tcp" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return false
 	}
 	host, port, err := net.SplitHostPort(u.Host)
@@ -85,7 +85,7 @@ func validTCPAddress(addr string) bool {
 		return false
 	}
 	n, err := strconv.Atoi(port)
-	return err == nil && n > 0 && n <= 65535
+	return err == nil && allDigits(port) && n > 0 && n <= maxPort
 }
 
 func checkCertDir(dir string) error {

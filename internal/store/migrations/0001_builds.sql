@@ -1,8 +1,8 @@
--- One row per build request: the queue and its history. The scheduler
--- (internal/queue) owns the transitions; the checks below keep the
--- vocabulary closed whatever writes the row.
+-- One row per build request: the queue and its history. The scheduler,
+-- not yet in this repository, owns the transitions; the checks below keep
+-- the vocabulary closed whatever writes the row.
 CREATE TABLE builds (
-    id           text        PRIMARY KEY CHECK (id ~ '^[A-Za-z0-9-]{1,30}$'),
+    id           text        PRIMARY KEY CHECK (id ~ '^[a-z0-9-]{1,30}$'),
     image        text        NOT NULL,
     environment  text        NOT NULL,
     kind         text        NOT NULL CHECK (kind IN ('manual', 'branch-head')),

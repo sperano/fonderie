@@ -100,8 +100,9 @@ func Load(data []byte) (*Catalog, error) {
 		return nil, errors.New("catalogue: no images")
 	}
 	images := make(map[string]Image, len(raw))
-	for name, body := range raw {
-		img, err := loadImage(name, body)
+	// Sorted, so the image an error names is the same on every run.
+	for _, name := range slices.Sorted(maps.Keys(raw)) {
+		img, err := loadImage(name, raw[name])
 		if err != nil {
 			return nil, fmt.Errorf("catalogue: image %q: %w", name, err)
 		}

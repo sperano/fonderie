@@ -71,7 +71,7 @@ func TestInsertAndGetEveryField(t *testing.T) {
 		return &v
 	}
 	want := store.Build{
-		ID: "Req-42", Image: "puckdb", Environment: "hollingsworth", Kind: store.KindBranchHead,
+		ID: "req-42", Image: "puckdb", Environment: "hollingsworth", Kind: store.KindBranchHead,
 		Ref: "main", Branch: "main", SHA: strings.Repeat("a", 40), State: store.StateFailed,
 		RequestedBy: "push", Source: store.SourcePush, NotBefore: at(1), CreatedAt: *at(0),
 		StartedAt: at(2), FinishedAt: at(3), TaskName: "image-build-puckdb-req-42", Attempt: 2,
@@ -144,7 +144,9 @@ func TestSchemaRefusesValuesOutsideTheVocabulary(t *testing.T) {
 	const insert = `INSERT INTO builds (id, image, environment, kind, ref, state, requested_by, source)
 		VALUES ($1, 'vigie', 'hollingsworth', $2, 'main', $3, 'eric', $4)`
 	cases := [][]any{
+		{"", "manual", "queued", "api"},
 		{"a_b", "manual", "queued", "api"},
+		{"Req-1", "manual", "queued", "api"},
 		{strings.Repeat("a", store.MaxIDLength+1), "manual", "queued", "api"},
 		{"k", "nightly", "queued", "api"},
 		{"s", "manual", "paused", "api"},
@@ -154,6 +156,15 @@ func TestSchemaRefusesValuesOutsideTheVocabulary(t *testing.T) {
 		if err := execErr(dbURL, insert, args...); err == nil || !strings.Contains(err.Error(), "SQLSTATE 23514") {
 			t.Errorf("insert %v: err = %v, want a check violation", args, err)
 		}
+	}
+}
+
+func TestSchemaRefusesAnAttemptBelowOne(t *testing.T) {
+	_, dbURL := storetest.Open(t)
+	const insert = `INSERT INTO builds (id, image, environment, kind, ref, state, requested_by, source, attempt)
+		VALUES ('a', 'vigie', 'hollingsworth', 'manual', 'main', 'queued', 'eric', 'api', 0)`
+	if err := execErr(dbURL, insert); err == nil || !strings.Contains(err.Error(), "SQLSTATE 23514") {
+		t.Fatalf("insert with attempt 0: err = %v, want a check violation", err)
 	}
 }
 
