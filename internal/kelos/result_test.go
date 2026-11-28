@@ -75,6 +75,23 @@ func TestParseResultTruncatesALongError(t *testing.T) {
 	}
 }
 
+func TestTruncate(t *testing.T) {
+	ascii := strings.Repeat("a", maxReasonBytes-1)
+	cases := map[string]struct{ in, want string }{
+		"exactly the cap":         {ascii + "b", ascii + "b"},
+		"one byte over":           {ascii + "bc", ascii + "b…"},
+		"cap inside a rune":       {ascii + "é", ascii + "…"},
+		"cap after a 2-byte rune": {ascii[1:] + "éz", ascii[1:] + "é…"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := truncate(c.in); got != c.want {
+				t.Fatalf("truncate = %q (%d bytes), want %d bytes", got, len(got), len(c.want))
+			}
+		})
+	}
+}
+
 func TestTerminal(t *testing.T) {
 	for phase, want := range map[string]bool{PhaseSucceeded: true, PhaseFailed: true, "Running": false, "Pending": false, "": false} {
 		if got := Terminal(endedTask("t", phase, "")); got != want {

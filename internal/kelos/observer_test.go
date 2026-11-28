@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,20 +31,27 @@ type completion struct {
 	result queue.Result
 }
 
-// completer records every Completed call; err answers them.
+// completer records every Completed call; err, read before the call is
+// recorded, answers it.
 type completer struct {
 	mu   sync.Mutex
 	err  error
 	seen chan completion
+	// block, when not nil, holds every Completed call until it is closed.
+	block chan struct{}
 }
 
 func newCompleter() *completer { return &completer{seen: make(chan completion, 100)} }
 
 func (c *completer) Completed(_ context.Context, id string, r queue.Result) error {
-	c.seen <- completion{id, r}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.err
+	err, block := c.err, c.block
+	c.mu.Unlock()
+	c.seen <- completion{id, r}
+	if block != nil {
+		<-block
+	}
+	return err
 }
 
 func (c *completer) setErr(err error) {
@@ -224,6 +233,7 @@ func TestObserverLogsAFailedReportButNotANotRunning(t *testing.T) {
 	o.done.setErr(queue.ErrNotRunning)
 	o.finish(t, "t1", "b1", PhaseFailed, "")
 	o.done.next(t)
+	// b1's answer was read before its call was recorded.
 	o.done.setErr(errors.New("store down"))
 	o.finish(t, "t2", "b2", PhaseFailed, "")
 	o.done.next(t)
@@ -236,6 +246,56 @@ func TestObserverLogsAFailedReportButNotANotRunning(t *testing.T) {
 	case <-time.After(waitTimeout):
 		t.Fatal("no log of b2's failed report")
 	}
+}
+
+// TestObserverRunWaitsForItsHandlers runs in a synctest bubble:
+// synctest.Wait lets Run return, were it not waiting for its handler.
+func TestObserverRunWaitsForItsHandlers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, fake := newTestClient(t, ownedTask("t1", "b1", "Running"))
+		release := make(chan struct{})
+		inCompleted := make(chan struct{})
+		var handled atomic.Bool
+		o := c.NewObserver(completerFunc(func(context.Context, string, queue.Result) error {
+			close(inCompleted)
+			<-release
+			handled.Store(true)
+			return nil
+		}), queuetest.NewClock(epoch), slog.New(slog.DiscardHandler))
+		ctx, cancel := context.WithCancel(context.Background())
+		ready := make(chan struct{})
+		ran := make(chan error, 1)
+		go func() { ran <- o.Run(ctx, ready) }()
+		<-ready
+		task := ownedTask("t1", "b1", PhaseFailed)
+		if _, err := fake.Resource(TaskResource).Namespace(testNamespace).Update(ctx, task, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		<-inCompleted
+		cancel()
+		synctest.Wait()
+		select {
+		case <-ran:
+			t.Error("Run returned while its handler was in Completed")
+			close(release) // lets the informer's goroutines end
+			synctest.Wait()
+			return
+		default:
+		}
+		close(release)
+		if err := <-ran; err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+		if !handled.Load() {
+			t.Fatal("Run returned before its handler finished")
+		}
+	})
+}
+
+type completerFunc func(context.Context, string, queue.Result) error
+
+func (f completerFunc) Completed(ctx context.Context, id string, r queue.Result) error {
+	return f(ctx, id, r)
 }
 
 func createdAt(task *unstructured.Unstructured, at time.Time) *unstructured.Unstructured {

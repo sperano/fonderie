@@ -29,7 +29,8 @@ const (
 	reasonFailed = "the runner failed"
 )
 
-// maxReasonBytes caps the one-line reason taken from the runner's error.
+// maxReasonBytes caps the part of the runner's error kept as the reason;
+// a cut reason ends with an ellipsis, up to 3 bytes more.
 const maxReasonBytes = 500
 
 // runnerStatuses maps the runner's result statuses (image_build.py) to
@@ -107,7 +108,9 @@ func failureReason(r runnerResult) string {
 	return truncate(msg)
 }
 
-// truncate caps s at maxReasonBytes, cut on a rune boundary.
+// truncate returns s when it fits maxReasonBytes, else its first
+// maxReasonBytes at most, cut on a rune boundary, followed by "…" (so up
+// to maxReasonBytes+3 bytes).
 func truncate(s string) string {
 	if len(s) <= maxReasonBytes {
 		return s

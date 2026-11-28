@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -63,8 +65,10 @@ func serveError(t *testing.T, e env) string {
 func TestServeRefusesAnInvalidCatalog(t *testing.T) {
 	e := serveEnv("postgres://unused")
 	e[config.EnvCatalogFile] = templateFile
-	if got := serveError(t, e); !strings.HasPrefix(got, "FONDERIE_CATALOG_FILE: ") {
-		t.Fatalf("err = %q, want a catalogue error", got)
+	// The template's keys, sorted, are read as images: apiVersion first.
+	want := `FONDERIE_CATALOG_FILE: catalogue: image "apiVersion": name must be [a-z0-9-], at most 20 characters, not starting or ending with -`
+	if got := serveError(t, e); got != want {
+		t.Fatalf("err = %q, want %q", got, want)
 	}
 }
 
@@ -89,24 +93,33 @@ func TestServeRefusesWithoutAKubernetesClient(t *testing.T) {
 	}
 }
 
-// cluster is a fake Kubernetes whose Task lists wait for release and
-// whose creates are told on created.
+// cluster is a fake Kubernetes whose Task lists wait for release, are
+// recorded by resourceVersion in lists, and whose creates get their
+// creationTimestamp, as the API server sets it, and are told on created.
 type cluster struct {
 	fake    *dynamicfake.FakeDynamicClient
 	release chan struct{}
 	created chan string
+	mu      sync.Mutex
+	lists   []string
 }
 
 func newCluster() *cluster {
 	c := &cluster{release: make(chan struct{}), created: make(chan string, 10)}
 	c.fake = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{kelos.TaskResource: "TaskList"})
-	c.fake.PrependReactor("list", kelos.Resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+	c.fake.PrependReactor("list", kelos.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if l, ok := a.(k8stesting.ListActionImpl); ok {
+			c.mu.Lock()
+			c.lists = append(c.lists, l.ListOptions.ResourceVersion)
+			c.mu.Unlock()
+		}
 		<-c.release
 		return false, nil, nil
 	})
 	c.fake.PrependReactor("create", kelos.Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
-		if obj, ok := a.(k8stesting.CreateAction).GetObject().(interface{ GetName() string }); ok {
+		if obj, ok := a.(k8stesting.CreateAction).GetObject().(metav1.Object); ok {
+			obj.SetCreationTimestamp(metav1.Now())
 			c.created <- obj.GetName()
 		}
 		return false, nil, nil
@@ -114,9 +127,12 @@ func newCluster() *cluster {
 	return c
 }
 
+// probeClient bounds a probe request the test makes.
+var probeClient = &http.Client{Timeout: waitTimeout}
+
 func readyz(t *testing.T, addr net.Addr) (int, string) {
 	t.Helper()
-	resp, err := http.Get("http://" + addr.String() + "/readyz")
+	resp, err := probeClient.Get("http://" + addr.String() + "/readyz")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,11 +191,22 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 		t.Fatalf("readyz after Recover = %d %q", code, body)
 	}
 	cancel()
-	if code := <-exited; code != exitOK {
-		t.Fatalf("serve = %d: %s", code, stderr.String())
+	select {
+	case code := <-exited:
+		if code != exitOK {
+			t.Fatalf("serve = %d: %s", code, stderr.String())
+		}
+	case <-time.After(waitTimeout):
+		t.Fatal("serve did not stop")
 	}
 	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "image-build-gordon-lost1")
 	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1")
+	// The observer's list (from resourceVersion 0) came before Recover's.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.lists) < 2 || c.lists[0] != "0" || c.lists[1] != "" {
+		t.Fatalf("list resourceVersions = %q, want the observer's \"0\" then Recover's \"\"", c.lists)
+	}
 }
 
 func assertBuild(t *testing.T, s *store.Store, id string, state store.State, reason, task string) {
@@ -190,5 +217,55 @@ func assertBuild(t *testing.T, s *store.Store, id string, state store.State, rea
 	}
 	if b.State != state || b.Reason != reason || b.TaskName != task {
 		t.Fatalf("%s = %s %q task %q, want %s %q task %q", id, b.State, b.Reason, b.TaskName, state, reason, task)
+	}
+}
+
+// errHTTP and errSchedule stand for a listener and a scheduler failure.
+var (
+	errHTTP     = errors.New("listener closed")
+	errSchedule = errors.New("observer failed")
+)
+
+func TestRunBothStopsHTTPWhenScheduleFails(t *testing.T) {
+	err := runBoth(context.Background(),
+		func(ctx context.Context) error { <-ctx.Done(); return nil },
+		func(context.Context) error { return errSchedule })
+	if !errors.Is(err, errSchedule) || err.Error() != errSchedule.Error() {
+		t.Fatalf("runBoth = %v, want %v alone", err, errSchedule)
+	}
+}
+
+func TestRunBothStopsScheduleWhenHTTPFails(t *testing.T) {
+	err := runBoth(context.Background(),
+		func(context.Context) error { return errHTTP },
+		func(ctx context.Context) error { <-ctx.Done(); return nil })
+	if !errors.Is(err, errHTTP) || err.Error() != errHTTP.Error() {
+		t.Fatalf("runBoth = %v, want %v alone", err, errHTTP)
+	}
+}
+
+func TestRunBothStopsHTTPAfterSchedule(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var scheduleEnded atomic.Bool
+	httpSawScheduleEnded := make(chan bool, 1)
+	scheduling := make(chan struct{})
+	go func() { <-scheduling; cancel() }()
+	err := runBoth(ctx,
+		func(ctx context.Context) error {
+			<-ctx.Done()
+			httpSawScheduleEnded <- scheduleEnded.Load()
+			return nil
+		},
+		func(ctx context.Context) error {
+			close(scheduling)
+			<-ctx.Done()
+			scheduleEnded.Store(true)
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("runBoth = %v", err)
+	}
+	if !<-httpSawScheduleEnded {
+		t.Fatal("HTTP was stopped before schedule returned")
 	}
 }

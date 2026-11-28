@@ -103,7 +103,7 @@ func TestStoreUpdateErrors(t *testing.T) {
 		bad := row("x", "app", store.StateQueued, 0)
 		bad.MergedIDs = []string{"Not_An_ID"}
 		err := st.Update(ctx, bad)
-		if !errors.Is(err, store.ErrInvalid) || err.Error() != `invalid build x: merged id "Not_An_ID" must be 1 to 30 of [a-z0-9-]` {
+		if !errors.Is(err, store.ErrInvalid) || err.Error() != `invalid build x: merged id "Not_An_ID" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit` {
 			t.Fatalf("invalid merged id: %v", err)
 		}
 	})

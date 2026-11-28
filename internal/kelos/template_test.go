@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,18 +118,24 @@ func TestRenderUsesTheRefWithoutASHA(t *testing.T) {
 	}
 }
 
+// TestRenderEscapesTheFieldsForJSON feeds the free-text fields a JSON
+// injection; the request id and image must make a DNS label (TaskName).
 func TestRenderEscapesTheFieldsForJSON(t *testing.T) {
+	const injection = `", "injected": "x` + "\n"
 	b := sampleBuild()
-	b.SHA, b.Ref = "", `main", "injected": "x`+"\n"
+	b.SHA, b.Ref, b.Environment = "", "main"+injection, "production"+injection
 	obj, err := loadTestTemplate(t).Render(b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := obj.Object["spec"].(map[string]any)["injected"]; ok {
-		t.Fatal("the ref injected a spec field")
+		t.Fatal("a field injected a spec field")
 	}
-	if p := prompt(t, obj.Object); !strings.Contains(p, "\nref: "+b.Ref+"\n") {
-		t.Fatalf("prompt = %q, want the ref verbatim", p)
+	p := prompt(t, obj.Object)
+	for field, v := range map[string]string{"ref": b.Ref, "environment": b.Environment} {
+		if !strings.Contains(p, "\n"+field+": "+v+"\n") {
+			t.Errorf("prompt = %q, want the %s verbatim", p, field)
+		}
 	}
 }
 
@@ -156,6 +163,18 @@ func TestParseTemplateAcceptsTheFiveFields(t *testing.T) {
 	}
 }
 
+func TestParseTemplateAcceptsTheLargestDeadline(t *testing.T) {
+	src := fmt.Sprintf(`{"apiVersion": "kelos.dev/v1alpha2", "kind": "Task", "spec": {"worker": {"podOverrides": {"activeDeadlineSeconds": %d}}}}`,
+		int64(maxDeadlineSeconds))
+	tmpl, err := ParseTemplate([]byte(src), testNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if limit := tmpl.Deadline + TaskGrace; limit <= 0 {
+		t.Fatalf("Deadline + TaskGrace = %v, want no overflow", limit)
+	}
+}
+
 func TestParseTemplateRefuses(t *testing.T) {
 	cases := map[string]struct{ src, want string }{
 		"syntax": {`{{.Request`, "unclosed action"},
@@ -177,6 +196,8 @@ func TestParseTemplateRefuses(t *testing.T) {
 			"activeDeadlineSeconds is not a positive integer"},
 		"fractional deadline": {`{"apiVersion": "kelos.dev/v1alpha2", "kind": "Task", "spec": {"worker": {"podOverrides": {"activeDeadlineSeconds": 1.5}}}}`,
 			"activeDeadlineSeconds is not a positive integer"},
+		"overflowing deadline": {`{"apiVersion": "kelos.dev/v1alpha2", "kind": "Task", "spec": {"worker": {"podOverrides": {"activeDeadlineSeconds": 10000000000}}}}`,
+			"spec.worker.podOverrides.activeDeadlineSeconds 10000000000 is above 9223371436"},
 		"string deadline": {`{"apiVersion": "kelos.dev/v1alpha2", "kind": "Task", "spec": {"worker": {"podOverrides": {"activeDeadlineSeconds": "600"}}}}`,
 			"activeDeadlineSeconds is not a positive integer"},
 	}
@@ -203,12 +224,12 @@ func TestTaskName(t *testing.T) {
 		// 12 + 20 + 1 + 30 = 63: fits.
 		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 1,
 			"image-build-abcdefghijklmnopqrst-012345678901234567890123456789"},
-		// The attempt suffix is kept, the id cut.
+		// The id and the attempt suffix are kept, the image cut.
 		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 3,
-			"image-build-abcdefghijklmnopqrst-012345678901234567890123456-a3"},
+			"image-build-abcdefghijklmnopq-012345678901234567890123456789-a3"},
 		// A cut landing on a dash drops it.
-		{"abcdefghijklmnopqrst", "0123456789012345678901234-56789", 12,
-			"image-build-abcdefghijklmnopqrst-0123456789012345678901234-a12"},
+		{"abcdefghijklmno-qrst", "012345678901234567890123456789", 12,
+			"image-build-abcdefghijklmno-012345678901234567890123456789-a12"},
 	}
 	for _, c := range cases {
 		got, err := TaskName(store.Build{Image: c.image, ID: c.id, Attempt: c.attempt})
@@ -218,6 +239,24 @@ func TestTaskName(t *testing.T) {
 		if len(got) > maxNameLength {
 			t.Errorf("TaskName(%s, %s, %d) is %d long", c.image, c.id, c.attempt, len(got))
 		}
+	}
+}
+
+func TestTaskNameKeepsIDsDifferingInTheirLastCharacterApart(t *testing.T) {
+	const image = "abcdefghijklmnopqrst"
+	a, errA := TaskName(store.Build{Image: image, ID: "012345678901234567890123456781", Attempt: 2})
+	b, errB := TaskName(store.Build{Image: image, ID: "012345678901234567890123456782", Attempt: 2})
+	if errA != nil || errB != nil || a == b {
+		t.Fatalf("TaskName = %q, %v and %q, %v, want two names", a, errA, b, errB)
+	}
+}
+
+func TestTaskNameRefusesAnIDLeavingNoRoomForTheImage(t *testing.T) {
+	id := strings.Repeat("a", maxNameLength-len(namePrefix)-len("-"))
+	_, err := TaskName(store.Build{Image: "gordon", ID: id, Attempt: 1})
+	want := `task name of build "` + id + `" attempt 1 would exceed 63 characters`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
 	}
 }
 

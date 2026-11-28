@@ -67,8 +67,9 @@ func (c *Client) NewObserver(completer Completer, clock Clock, log *slog.Logger)
 	return &Observer{client: c, completer: completer, clock: clock, log: log, informer: inf}
 }
 
-// Run watches until ctx is done. ready, when not nil, is closed once the
-// first list is in the cache.
+// Run watches until ctx is done, then returns once the informer and its
+// handlers have stopped, so no Completed call outlives it. ready, when not
+// nil, is closed once the first list is in the cache.
 func (o *Observer) Run(ctx context.Context, ready chan<- struct{}) error {
 	o.ctx = ctx
 	_, err := o.informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -79,7 +80,12 @@ func (o *Observer) Run(ctx context.Context, ready chan<- struct{}) error {
 	if err != nil {
 		return err
 	}
-	go o.informer.RunWithContext(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		o.informer.RunWithContext(ctx)
+	}()
+	defer func() { <-stopped }()
 	if !cache.WaitForCacheSync(ctx.Done(), o.informer.HasSynced) {
 		return ctx.Err()
 	}

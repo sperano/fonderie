@@ -5,16 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -86,6 +89,71 @@ func TestStartRefusesAnotherBuildsTask(t *testing.T) {
 	want := `task image-build-puckdb-push-0123456789ab exists for build "other" attempt "1", not "push-0123456789ab" attempt "1"`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+func TestStartRefusesTheSameBuildsTaskOfAnotherAttempt(t *testing.T) {
+	retried := ownedTask("image-build-puckdb-push-0123456789ab", "push-0123456789ab", "")
+	retried.SetLabels(map[string]string{LabelBuild: "push-0123456789ab", LabelAttempt: "2"})
+	c, _ := newTestClient(t, retried)
+	_, err := c.Start(context.Background(), sampleBuild())
+	want := `task image-build-puckdb-push-0123456789ab exists for build "push-0123456789ab" attempt "2", not "push-0123456789ab" attempt "1"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+}
+
+// deadlines records whether each Task call's context had a deadline
+// within apiCallTimeout.
+type deadlines struct {
+	dynamic.ResourceInterface
+	calls map[string]bool
+}
+
+func (d *deadlines) record(ctx context.Context, verb string) {
+	dl, ok := ctx.Deadline()
+	d.calls[verb] = ok && time.Until(dl) <= apiCallTimeout
+}
+
+func (d *deadlines) Create(ctx context.Context, obj *unstructured.Unstructured, o metav1.CreateOptions, sub ...string) (*unstructured.Unstructured, error) {
+	d.record(ctx, "create")
+	return d.ResourceInterface.Create(ctx, obj, o, sub...)
+}
+
+func (d *deadlines) Get(ctx context.Context, name string, o metav1.GetOptions, sub ...string) (*unstructured.Unstructured, error) {
+	d.record(ctx, "get")
+	return d.ResourceInterface.Get(ctx, name, o, sub...)
+}
+
+func (d *deadlines) Delete(ctx context.Context, name string, o metav1.DeleteOptions, sub ...string) error {
+	d.record(ctx, "delete")
+	return d.ResourceInterface.Delete(ctx, name, o, sub...)
+}
+
+func (d *deadlines) List(ctx context.Context, o metav1.ListOptions) (*unstructured.UnstructuredList, error) {
+	d.record(ctx, "list")
+	return d.ResourceInterface.List(ctx, o)
+}
+
+func TestEveryTaskCallIsBoundedByTheCallTimeout(t *testing.T) {
+	c, _ := newTestClient(t)
+	d := &deadlines{ResourceInterface: c.tasks, calls: map[string]bool{}}
+	c.tasks = d
+	ctx := context.Background()
+	for range 2 { // the second Start adopts: a create, then a get
+		if _, err := c.Start(ctx, sampleBuild()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.ListOwned(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Stop(ctx, "image-build-puckdb-push-0123456789ab"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"create": true, "get": true, "delete": true, "list": true}
+	if !maps.Equal(d.calls, want) {
+		t.Fatalf("calls with a bounded deadline = %v, want %v", d.calls, want)
 	}
 }
 

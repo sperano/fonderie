@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,6 +15,10 @@ import (
 	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/store"
 )
+
+// apiCallTimeout bounds each Kubernetes call the Client makes, so a stalled
+// API server cannot hold the tick loop: the in-cluster client sets none.
+const apiCallTimeout = 30 * time.Second
 
 // TaskResource is the Task collection.
 var TaskResource = schema.GroupVersionResource{Group: Group, Version: Version, Resource: Resource}
@@ -47,7 +52,9 @@ func (c *Client) Start(ctx context.Context, b store.Build) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = c.tasks.Create(ctx, obj, metav1.CreateOptions{})
+	callCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+	defer cancel()
+	_, err = c.tasks.Create(callCtx, obj, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return c.adopt(ctx, obj)
 	}
@@ -61,6 +68,8 @@ func (c *Client) Start(ctx context.Context, b store.Build) (string, error) {
 // attempt.
 func (c *Client) adopt(ctx context.Context, want *unstructured.Unstructured) (string, error) {
 	name := want.GetName()
+	ctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+	defer cancel()
 	got, err := c.tasks.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		return "", fmt.Errorf("task %s exists, reading it: %w", name, err)
@@ -78,6 +87,8 @@ func (c *Client) adopt(ctx context.Context, want *unstructured.Unstructured) (st
 func (c *Client) Stop(ctx context.Context, taskName string) error {
 	c.setStopping(taskName, true)
 	policy := metav1.DeletePropagationBackground
+	ctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+	defer cancel()
 	err := c.tasks.Delete(ctx, taskName, metav1.DeleteOptions{PropagationPolicy: &policy})
 	switch {
 	case apierrors.IsNotFound(err):
@@ -112,6 +123,8 @@ func (c *Client) stopped(name string) bool {
 
 // ListOwned lists the Tasks carrying LabelBuild, for Scheduler.Recover.
 func (c *Client) ListOwned(ctx context.Context) ([]queue.TaskRef, error) {
+	ctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
+	defer cancel()
 	list, err := c.tasks.List(ctx, metav1.ListOptions{LabelSelector: LabelBuild})
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)

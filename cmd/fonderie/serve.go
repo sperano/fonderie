@@ -107,21 +107,37 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	return nil
 }
 
-// run serves HTTP while it recovers the running builds, then starts the
-// observer and ticks until ctx is done. It stops the tick loop, then the
-// observer, then waits for the HTTP server; serve closes the store last.
+// run serves HTTP while it schedules (runBoth): on ctx done it stops the
+// tick loop, then the observer, then the HTTP server; serve closes the
+// store last.
 func (svc *service) run(ctx context.Context, srv *server.Server, ln net.Listener) error {
+	return runBoth(ctx, func(ctx context.Context) error { return srv.Serve(ctx, ln) }, svc.schedule)
+}
+
+// runBoth runs serveHTTP and schedule until ctx is done or either one
+// ends, which ends the other: an HTTP failure stops schedule, and the end
+// of schedule (ctx done, or its failure) stops HTTP, only then. It returns
+// both errors joined.
+func runBoth(ctx context.Context, serveHTTP, schedule func(context.Context) error) error {
+	schedCtx, stopSchedule := context.WithCancel(ctx)
+	defer stopSchedule()
+	httpCtx, stopHTTP := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopHTTP()
 	served := make(chan error, 1)
-	go func() { served <- srv.Serve(ctx, ln) }()
-	err := svc.schedule(ctx)
+	go func() {
+		err := serveHTTP(httpCtx)
+		stopSchedule()
+		served <- err
+	}()
+	err := schedule(schedCtx)
+	stopHTTP()
 	return errors.Join(err, <-served)
 }
 
-// schedule recovers, observes and ticks until ctx is done.
+// schedule observes the Tasks, recovers once the observer's cache holds
+// them (so a Task deleted after Recover listed it is seen deleted), then
+// ticks until ctx is done.
 func (svc *service) schedule(ctx context.Context) error {
-	if !svc.recoverBuilds(ctx) {
-		return nil
-	}
 	obsCtx, stopObserver := context.WithCancel(context.WithoutCancel(ctx))
 	observed := make(chan error, 1)
 	ready := make(chan struct{})
@@ -136,6 +152,9 @@ func (svc *service) schedule(ctx context.Context) error {
 		observed <- err // for the deferred wait
 		return fmt.Errorf("task observer: %w", err)
 	case <-ctx.Done():
+		return nil
+	}
+	if !svc.recoverBuilds(ctx) {
 		return nil
 	}
 	svc.tick(ctx)

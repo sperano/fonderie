@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"strings"
@@ -49,6 +50,10 @@ const (
 
 // dnsLabel is an RFC 1123 label.
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// maxDeadlineSeconds is the largest activeDeadlineSeconds accepted: the
+// Deadline plus TaskGrace must still fit a time.Duration.
+const maxDeadlineSeconds = float64((math.MaxInt64 - TaskGrace) / time.Second)
 
 // ErrTemplate refuses a Task template.
 var ErrTemplate = errors.New("invalid task template")
@@ -148,6 +153,9 @@ func checkTask(obj *unstructured.Unstructured, namespace string) (time.Duration,
 	if !ok || !isNum || n <= 0 || n != float64(int64(n)) {
 		return 0, errors.New("spec.worker.podOverrides.activeDeadlineSeconds is not a positive integer")
 	}
+	if n > maxDeadlineSeconds {
+		return 0, fmt.Errorf("spec.worker.podOverrides.activeDeadlineSeconds %d is above %d", int64(n), int64(maxDeadlineSeconds))
+	}
 	return time.Duration(n) * time.Second, nil
 }
 
@@ -185,19 +193,24 @@ func ref(b store.Build) string {
 
 // TaskName is image-build-<image>-<request id>, with -a<attempt> from the
 // second attempt on (a retried build's Task must differ from its earlier
-// attempt's, which may still exist), lowercase, cut to 63 characters
-// keeping the attempt suffix. A name that is still no DNS label is
-// refused.
+// attempt's, which may still exist), lowercase, cut to 63 characters by
+// shortening the image: the request id and the attempt suffix, which make
+// the name unique, are always kept whole. A name that is still no DNS
+// label is refused.
 func TaskName(b store.Build) (string, error) {
-	base := strings.ToLower(namePrefix + b.Image + "-" + b.ID)
+	image, id := strings.ToLower(b.Image), strings.ToLower(b.ID)
 	suffix := ""
 	if b.Attempt > 1 {
 		suffix = fmt.Sprintf("-a%d", b.Attempt)
 	}
-	if len(base)+len(suffix) > maxNameLength {
-		base = strings.TrimRight(base[:maxNameLength-len(suffix)], "-")
+	room := maxNameLength - len(namePrefix) - len("-") - len(id) - len(suffix)
+	if room < 1 {
+		return "", fmt.Errorf("task name of build %q attempt %d would exceed %d characters", b.ID, b.Attempt, maxNameLength)
 	}
-	name := base + suffix
+	if len(image) > room {
+		image = strings.TrimRight(image[:room], "-")
+	}
+	name := namePrefix + image + "-" + id + suffix
 	if !dnsLabel.MatchString(name) {
 		return "", fmt.Errorf("task name %q is not a DNS label", name)
 	}

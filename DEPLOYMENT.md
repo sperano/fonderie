@@ -25,15 +25,18 @@ rollout.
 Exit codes: 0 success, 1 failure (logged as JSON on stderr with the cause),
 2 usage (no or an unknown subcommand). On SIGTERM `serve` stops its tick
 loop (a Task being created is still recorded or deleted, within 30 s), then
-its Task watch, stops accepting HTTP, lets in-flight requests finish for up
+its Task watch, then stops accepting HTTP, lets in-flight requests finish for up
 to 10 s, closes the database and exits 0, or 1 when the 10 s limit cuts
-them off: keep `terminationGracePeriodSeconds` above 40 s.
+them off: keep `terminationGracePeriodSeconds` above 40 s. The HTTP server
+failing stops the scheduler the same way, and the Task watch failing to
+start stops HTTP; `serve` then exits 1. Each Kubernetes call is bounded to
+30 s.
 
-At start `serve` lists the Tasks it owns and reconciles the `running`
-builds with them (a build whose Task is gone is failed, `task lost`),
-retrying every `FONDERIE_TICK_INTERVAL` while the Kubernetes API or the
-database refuses; only then does `/readyz` answer 200. It then watches its
-Tasks and ticks.
+At start `serve` watches the Tasks it owns and, once the watch holds them,
+lists them and reconciles the `running` builds with them (a build whose
+Task is gone is failed, `task lost`), retrying every
+`FONDERIE_TICK_INTERVAL` while the Kubernetes API or the database refuses;
+only then does `/readyz` answer 200. It then ticks.
 
 ## Ports and probes
 
@@ -96,7 +99,8 @@ chooses none of it. The file is a Go `text/template` whose only fields are
 strings are escaped for JSON, so they go between quotes. `serve` exits 1
 at start unless a sample render is a `kelos.dev/v1alpha2` `Task` with a
 `spec.worker` object and a positive integer
-`spec.worker.podOverrides.activeDeadlineSeconds`, without `metadata.name`,
+`spec.worker.podOverrides.activeDeadlineSeconds` (at most 9223371436, so
+it plus 10 minutes fits a Go duration), without `metadata.name`,
 `generateName`, a `fonderie.spe.quebec/` label, or a namespace other than
 `FONDERIE_KELOS_NAMESPACE`.
 
@@ -104,7 +108,8 @@ To each Task fonderie adds only:
 
 - `metadata.name`: `image-build-<image>-<build id>`, with `-a<attempt>`
   from the second attempt of a retried build on, lowercase, cut to 63
-  characters keeping the attempt suffix;
+  characters by shortening the image, so the build id and the attempt
+  suffix stay whole (a build id starts and ends with a letter or digit);
 - `metadata.namespace`: `FONDERIE_KELOS_NAMESPACE`;
 - labels `fonderie.spe.quebec/build: <build id>`,
   `fonderie.spe.quebec/image: <image>`, `fonderie.spe.quebec/attempt:
