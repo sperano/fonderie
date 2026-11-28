@@ -9,8 +9,9 @@ import (
 	"github.com/sperano/fonderie/internal/store"
 )
 
-// startCleanupTimeout bounds the store and Runner calls that record or
-// undo a Start once it returned.
+// startCleanupTimeout bounds, each on its own, the store calls that record
+// or undo a Start once it returned and the Stop of a Task no row owns: a
+// slow store must not leave that Stop no time.
 const startCleanupTimeout = 30 * time.Second
 
 // start creates the Task of b, a row claimKey marked running, without
@@ -22,20 +23,29 @@ const startCleanupTimeout = 30 * time.Second
 // row still waiting for its Task back to queued.
 //
 // What follows Start runs under its own context, detached from ctx's
-// cancellation and bounded by startCleanupTimeout: a shutdown that cancels
+// cancellation and bounded by s.cleanupTimeout, the store calls and the
+// orphan Stop each with a budget of their own: a shutdown that cancels
 // ctx while the Task starts must not leave the Task unrecorded and
 // unstopped, nor the key claimed by a start that failed.
 func (s *Scheduler) start(ctx context.Context, b store.Build) error {
 	name, startErr := s.runner.Start(ctx, b)
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), startCleanupTimeout)
-	defer cancel()
-	orphan, err := s.recordStart(cleanup, b, name, startErr)
+	record, cancel := s.cleanupContext(ctx)
+	orphan, err := s.recordStart(record, b, name, startErr)
+	cancel()
 	if orphan != "" {
-		if serr := s.runner.Stop(cleanup, orphan); serr != nil {
+		stop, cancel := s.cleanupContext(ctx)
+		defer cancel()
+		if serr := s.runner.Stop(stop, orphan); serr != nil {
 			err = errors.Join(err, fmt.Errorf("stop %s: %w", orphan, serr))
 		}
 	}
 	return err
+}
+
+// cleanupContext returns a context with ctx's values but not its
+// cancellation, done after s.cleanupTimeout.
+func (s *Scheduler) cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), s.cleanupTimeout)
 }
 
 // recordStart stores the outcome of b's Start under the mutex and returns

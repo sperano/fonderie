@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/queue/queuetest"
@@ -18,6 +19,9 @@ type failingStore struct {
 	failNamed bool
 	// failFind fails every FindRequest.
 	failFind bool
+	// hangNamed makes every Update of a row with a Task name wait for its
+	// context to be done, as a store too slow for the call's budget.
+	hangNamed bool
 }
 
 var (
@@ -28,6 +32,10 @@ var (
 func (f *failingStore) Update(ctx context.Context, b store.Build) error {
 	if f.failNamed && b.TaskName != "" {
 		return errDiskFull
+	}
+	if f.hangNamed && b.TaskName != "" {
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	return f.Store.Update(ctx, b)
 }
@@ -150,6 +158,23 @@ func TestARowThatCannotBeReadAfterStartStopsItsTask(t *testing.T) {
 				t.Fatalf("stopped = %v, want %v", h.runner.Stopped, tc.stopped)
 			}
 		})
+	}
+}
+
+// testCleanupTimeout is the budget a test exhausts with a hanging store.
+const testCleanupTimeout = 10 * time.Millisecond
+
+func TestASlowStoreLeavesTheOrphanStopItsOwnBudget(t *testing.T) {
+	h, fs := failingHarness(t)
+	queue.SetCleanupTimeout(h.s, testCleanupTimeout)
+	h.submit(t, manual("m1", "tool", "lab"))
+	fs.hangNamed = true
+	err := h.s.Tick(context.Background(), h.clock.Now())
+	if !errors.Is(err, context.DeadlineExceeded) || err.Error() != context.DeadlineExceeded.Error() {
+		t.Fatalf("Tick = %v, want only the store's deadline", err)
+	}
+	if want := []string{queuetest.TaskName("m1", 1)}; !slices.Equal(h.runner.Stopped, want) {
+		t.Fatalf("stopped = %v, want %v", h.runner.Stopped, want)
 	}
 }
 

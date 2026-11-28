@@ -138,11 +138,14 @@ type Scheduler struct {
 	heads   Heads
 	catalog Catalog
 	clock   Clock
+	// cleanupTimeout is startCleanupTimeout; tests shorten it.
+	cleanupTimeout time.Duration
 }
 
 // New returns a scheduler over st.
 func New(st Store, runner Runner, heads Heads, cat Catalog, clock Clock) *Scheduler {
-	return &Scheduler{store: st, runner: runner, heads: heads, catalog: cat, clock: clock}
+	return &Scheduler{store: st, runner: runner, heads: heads, catalog: cat, clock: clock,
+		cleanupTimeout: startCleanupTimeout}
 }
 
 // Get returns the build a request id names: its own row, or the row that
