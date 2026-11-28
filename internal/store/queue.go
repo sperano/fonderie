@@ -9,7 +9,7 @@ import (
 )
 
 // Update writes every mutable column of b (all but id, image, environment,
-// kind, requested_by, source and created_at) as given: the scheduler owns
+// kind, requested_by, source and created_at; cancelled_by included) as given: the scheduler owns
 // the timestamps. ErrNotFound when no row has b's id, ErrConflict when the
 // write would break a queue invariant.
 func (s *Store) Update(ctx context.Context, b Build) error {
@@ -18,11 +18,11 @@ func (s *Store) Update(ctx context.Context, b Build) error {
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE builds SET ref = $2, branch = $3, sha = $4, state = $5,
 			not_before = $6, started_at = $7, finished_at = $8, task_name = $9, attempt = $10,
-			result = $11, reason = $12, first_seen_at = $13, merged_ids = $14
+			result = $11, reason = $12, first_seen_at = $13, merged_ids = $14, cancelled_by = $15
 		WHERE id = $1`,
 		b.ID, b.Ref, null(b.Branch), null(b.SHA), b.State, b.NotBefore, b.StartedAt, b.FinishedAt,
 		null(b.TaskName), max(b.Attempt, 1), nullJSON(b.Result), null(b.Reason), b.FirstSeenAt,
-		ids(b.MergedIDs))
+		ids(b.MergedIDs), null(b.CancelledBy))
 	if err != nil {
 		return uniqueErr(err, b.ID)
 	}

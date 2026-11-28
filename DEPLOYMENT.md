@@ -45,8 +45,7 @@ only then does `/readyz` answer 200. It then ticks.
 | `8080` (`FONDERIE_LISTEN`) | `GET /healthz` | 200 `ok` while the process runs: the liveness probe |
 | | `GET /readyz` | 503 `starting` until the running builds are reconciled with the Tasks (above); then 200 `ok` when the database answers `SELECT 1` within 2 s, else 503 `database unavailable` (the cause is logged, not returned): the readiness probe |
 
-No other endpoint exists yet; the API (`/api/v1/...`) comes with the later
-releases on the same port.
+The API (`/api/v1/...`, below) is served on the same port.
 
 ## Environment
 
@@ -55,7 +54,8 @@ as unset. A secret is always a file (a mounted Secret) named by a `*_FILE`
 variable, never a value. `serve` checks every variable at start and exits
 1 listing every problem, each naming its variable; a file a variable names
 must exist and be a non-empty regular file. The catalogue and the Task
-template are then read and validated; the other files are not read yet.
+template are then read and validated; the key and token files are read
+per request (below), the other files are not read yet.
 
 | Variable | Default | |
 |---|---|---|
@@ -65,9 +65,9 @@ template are then read and validated; the other files are not read yet.
 | `FONDERIE_TASK_TEMPLATE_FILE` | required | the Kelos Task template a build is submitted from (below) |
 | `FONDERIE_KELOS_NAMESPACE` | `kelos-agents` | namespace of the build Tasks |
 | `FONDERIE_TICK_INTERVAL` | `10s` | period of the scheduler's tick: start the due builds, fail the Tasks past their deadline (a Go duration, positive) |
-| `FONDERIE_DISPATCH_KEY_FILE` | unset | the `image-build` dispatch key (`X-Kelos-Signature-256` of `POST /api/v1/builds`) |
+| `FONDERIE_DISPATCH_KEY_FILE` | unset | the `image-build` dispatch key (`X-Kelos-Signature-256` of `POST /api/v1/builds`); unset, no signature is accepted |
 | `FONDERIE_WEBHOOK_SECRET_FILE` | unset | the GitHub repository webhook secret (`X-Hub-Signature-256` of mirrored `push` deliveries) |
-| `FONDERIE_API_TOKEN_FILE` | unset | bearer token of the read and cancel endpoints (held by vigie) |
+| `FONDERIE_API_TOKEN_FILE` | unset | bearer token of the API (held by vigie); unset, no bearer is accepted |
 | `FONDERIE_GITHUB_APP_ID` | unset | the GitHub App's id (a positive integer) |
 | `FONDERIE_GITHUB_APP_INSTALLATION_ID` | unset | its installation id (a positive integer) |
 | `FONDERIE_GITHUB_APP_PRIVATE_KEY_FILE` | unset | its private key (PEM). The three App variables are set together or not at all |
@@ -82,11 +82,119 @@ is a start-up error naming the missing one.
 
 This release uses `FONDERIE_DATABASE_URL`, `FONDERIE_LISTEN`,
 `FONDERIE_CATALOG_FILE`, `FONDERIE_TASK_TEMPLATE_FILE`,
-`FONDERIE_KELOS_NAMESPACE` and `FONDERIE_TICK_INTERVAL`; the others are
+`FONDERIE_KELOS_NAMESPACE`, `FONDERIE_TICK_INTERVAL`,
+`FONDERIE_DISPATCH_KEY_FILE` and `FONDERIE_API_TOKEN_FILE`; the others are
 already parsed and validated so the chart can be written against this
-contract. Until the GitHub client comes, a build gated on required checks
+contract. The key and the token files are read again at every request,
+their content trimmed of surrounding whitespace, so a rotated Secret
+applies without a restart; a file that becomes unreadable is logged and
+matches nothing. Until the GitHub client comes, a build gated on required checks
 waits (`GitHub check runs are not read by this release`). `migrate` reads `FONDERIE_DATABASE_URL` only, so its Job
 needs no other mount.
+
+## API
+
+REST and JSON under `/api/v1`, plus one server-sent event stream; no HTML,
+CORS, cookies or sessions (vigie is the only browser-facing surface).
+`docs/openapi.yaml` describes the same routes (a test checks it lists
+every one). Every JSON answer is `Content-Type: application/json;
+charset=utf-8`; an error is `{"error": "<message>"}`, a 500 says
+`internal error` (the cause is logged).
+
+### Authentication
+
+Nothing is accepted without one of these; there is no trusted network.
+
+- **Signature** (`POST /api/v1/builds` only): `X-Kelos-Signature-256:
+  sha256=<lowercase hex HMAC-SHA256 of the raw body>` under the key in
+  `FONDERIE_DISPATCH_KEY_FILE`, byte for byte Hollingsworth's
+  `helm/kelos/scripts/dispatch_signature.py`. Without the header: 401; a
+  value that does not sign the body (or no key configured): 403.
+- **Bearer** (every route under `/api/v1`, `POST` included): `Authorization:
+  Bearer <token>`, compared in constant time with
+  `FONDERIE_API_TOKEN_FILE`'s content. Missing or wrong: 401
+  `{"error": "unauthorized"}` with `WWW-Authenticate: Bearer`.
+
+A `POST` with a valid bearer is accepted whatever its signature header.
+
+### Routes
+
+| Method and path | Auth | Answers |
+|---|---|---|
+| `POST /api/v1/builds` | signature or bearer | 201 and the build, queued as a `manual` build with `source: api`; 200 and the build as it is when `id` is known (a reconnect, whatever the rest of the body); 400 `{"problems": [...]}`; 401; 403; 413 for a body over 16 KiB |
+| `GET /api/v1/builds/{id}` | bearer | 200 and the build (also found by an id a branch-head build merged); 404 `{"error": "build not found"}` |
+| `DELETE /api/v1/builds/{id}` | bearer | cancels a queued, waiting or running build (a running one has its Task deleted first): 200 and the build; 404; 409 `{"error": "not cancellable", "state": "<state>"}` for a finished one; 400 `{"problems": [...]}` for a bad `X-Fonderie-Actor` |
+| `GET /api/v1/queues` | bearer | 200 and the snapshot |
+| `GET /api/v1/events` | bearer | the event stream; 503 `{"error": "too many event streams"}` past 64 open streams, `{"error": "shutting down"}` once the shutdown started |
+| `GET /healthz`, `GET /readyz` | none | the probes (above), `text/plain` |
+
+The submit body is `{"id", "image", "environment", "ref", "requestedBy"}`,
+all strings; other fields are ignored. A 400 lists one line per bad field,
+starting with its name: `id` must be 1 to 30 of `[a-z0-9-]`, starting and
+ending with a letter or digit (the Task is named after it, so no
+uppercase); `image` must be catalogued and `environment` its own; `ref`
+(at most 200 characters) and `requestedBy` (at most 100) are required and a
+single line without control characters. A body that is not one JSON object
+of strings is the single problem `body: ...`.
+
+`DELETE` records the `X-Fonderie-Actor` header (vigie forwards the
+Authentik user; at most 100 characters, one line) as the build's
+`cancelledBy`; without it `cancelledBy` stays unset.
+
+### JSON shapes
+
+A build (optional fields are left out when unset; times are UTC RFC 3339):
+
+```json
+{"id": "20261128-120000-ab12", "image": "puckdb", "environment": "hollingsworth",
+ "kind": "manual", "ref": "main", "branch": "main", "sha": "<40 hex>",
+ "state": "running", "reason": "...", "requestedBy": "eric", "source": "api",
+ "attempt": 1, "taskName": "image-build-puckdb-...", "createdAt": "...",
+ "notBefore": "...", "firstSeenAt": "...", "startedAt": "...", "finishedAt": "...",
+ "cancelledBy": "...", "mergedIds": ["..."], "result": {"status": "..."}}
+```
+
+`kind` is `manual` or `branch-head`; `source` `api`, `push` or `reconcile`;
+`state` `queued`, `waiting`, `running`, `succeeded`, `failed`, `superseded`,
+`deferred` or `cancelled`; `result` is the runner's result JSON.
+
+The snapshot (`GET /api/v1/queues` and every event) has one queue per
+catalogued key, idle or not, and per other key still holding builds,
+sorted by image then environment:
+
+```json
+{"generatedAt": "...", "queues": [
+  {"image": "puckdb", "environment": "hollingsworth",
+   "running": <build or null>, "pending": [<build>, ...], "finished": [<build>, ...]}]}
+```
+
+`pending` is in start order; `finished` the last 10, newest first.
+
+### Event stream
+
+`GET /api/v1/events` answers `text/event-stream` (`Cache-Control:
+no-cache`, `X-Accel-Buffering: no`). Every event is
+
+```text
+event: snapshot
+data: <the snapshot JSON, one line>
+
+```
+
+one at connect and one after every change of the builds (a submit, a
+start, an end, a retry, a cancel). A client slower than the changes gets
+the latest snapshot, not a backlog: changes made while one event is
+pending fold into it. A `: keepalive` comment line follows every 15 s. The
+stream ends when the client leaves, a write stalls 10 s, or the server
+shuts down (SIGTERM ends the streams before the 10 s drain), so a client
+reconnects.
+
+### Logging
+
+One JSON line per request: `method`, `path`, `status`, `duration` (ns),
+and `build` (the build id) when the request names a valid one; the probes
+at debug level, the rest at info. Never a header, so never the token or
+the signature.
 
 ## Task template
 
@@ -138,7 +246,7 @@ Tasks then pass the admission policy as the template's profile allows.
 One database `fonderie` and one login role `fonderie` that owns its schema
 (it runs the DDL of `migrate` and the queries of `serve`); no other role is
 needed. Tables: `schema_migrations` (applied versions) and `builds` (the
-queues and their history).
+queues and their history, with who cancelled what).
 
 ## Image
 

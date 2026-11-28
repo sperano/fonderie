@@ -38,7 +38,7 @@ func started() bool { return true }
 func discard() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func TestHealthz(t *testing.T) {
-	rec := get(t, New(&fakeDB{err: errors.New("down")}, started, discard()).Handler(), http.MethodGet, "/healthz")
+	rec := get(t, New(Options{DB: &fakeDB{err: errors.New("down")}, Started: started, Log: discard()}).Handler(), http.MethodGet, "/healthz")
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
 		t.Fatalf("healthz = %d %q, want 200 ok (whatever the database)", rec.Code, rec.Body.String())
 	}
@@ -46,7 +46,7 @@ func TestHealthz(t *testing.T) {
 
 func TestReadyzWhenTheDatabaseAnswers(t *testing.T) {
 	db := &fakeDB{}
-	rec := get(t, New(db, started, discard()).Handler(), http.MethodGet, "/readyz")
+	rec := get(t, New(Options{DB: db, Started: started, Log: discard()}).Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
 		t.Fatalf("readyz = %d %q, want 200 ok", rec.Code, rec.Body.String())
 	}
@@ -57,21 +57,21 @@ func TestReadyzWhenTheDatabaseAnswers(t *testing.T) {
 
 func TestReadyzWhenTheDatabaseFails(t *testing.T) {
 	db := &fakeDB{err: errors.New("dial tcp 10.0.0.1:5432: secret detail")}
-	rec := get(t, New(db, started, discard()).Handler(), http.MethodGet, "/readyz")
+	rec := get(t, New(Options{DB: db, Started: started, Log: discard()}).Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "database unavailable\n" {
 		t.Fatalf("readyz = %d %q, want 503 without the cause", rec.Code, rec.Body.String())
 	}
 }
 
 func TestProbesRefuseOtherMethods(t *testing.T) {
-	h := New(&fakeDB{}, started, discard()).Handler()
+	h := New(Options{DB: &fakeDB{}, Started: started, Log: discard()}).Handler()
 	for _, path := range []string{"/healthz", "/readyz"} {
 		if rec := get(t, h, http.MethodPost, path); rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s = %d, want 405", path, rec.Code)
 		}
 	}
-	if rec := get(t, h, http.MethodGet, "/api/v1/queues"); rec.Code != http.StatusNotFound {
-		t.Errorf("GET /api/v1/queues = %d, want 404", rec.Code)
+	if rec := get(t, h, http.MethodGet, "/api/v1/nope"); rec.Code != http.StatusNotFound {
+		t.Errorf("GET /api/v1/nope = %d, want 404", rec.Code)
 	}
 }
 
@@ -105,7 +105,7 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 }
 
 func TestHTTPServerTimeouts(t *testing.T) {
-	srv := New(&fakeDB{}, started, discard()).httpServer(context.Background())
+	srv := New(Options{DB: &fakeDB{}, Started: started, Log: discard()}).httpServer(context.Background())
 	got := [4]time.Duration{srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout}
 	want := [4]time.Duration{10 * time.Second, 10 * time.Second, 6 * time.Second, time.Minute}
 	if got != want {
@@ -121,7 +121,7 @@ func TestServeShutsDownGracefully(t *testing.T) {
 	db := &blockingDB{entered: make(chan struct{}), release: make(chan struct{})}
 	ctx, stop := context.WithCancel(context.Background())
 	served := make(chan error, 1)
-	go func() { served <- New(db, started, discard()).Serve(ctx, ln) }()
+	go func() { served <- New(Options{DB: db, Started: started, Log: discard()}).Serve(ctx, ln) }()
 
 	type answer struct {
 		status int
@@ -162,7 +162,7 @@ func TestServeReturnsAListenerFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	ln.Close()
-	err = New(&fakeDB{}, started, discard()).Serve(context.Background(), ln)
+	err = New(Options{DB: &fakeDB{}, Started: started, Log: discard()}).Serve(context.Background(), ln)
 	if !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Serve = %v, want net.ErrClosed", err)
 	}
@@ -170,7 +170,7 @@ func TestServeReturnsAListenerFailure(t *testing.T) {
 
 func TestReadyzBeforeTheSchedulerStarted(t *testing.T) {
 	db := &fakeDB{}
-	rec := get(t, New(db, func() bool { return false }, discard()).Handler(), http.MethodGet, "/readyz")
+	rec := get(t, New(Options{DB: db, Started: func() bool { return false }, Log: discard()}).Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "starting\n" {
 		t.Fatalf("readyz = %d %q, want 503 starting", rec.Code, rec.Body.String())
 	}
