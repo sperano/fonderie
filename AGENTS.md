@@ -15,13 +15,14 @@ database change.
 
 | Path | |
 |---|---|
-| `cmd/fonderie` | `main`: the `serve` and `migrate` subcommands |
+| `cmd/fonderie` | `main`: the `serve` (scheduler, Task observer, tick loop, HTTP) and `migrate` subcommands |
 | `internal/config` | configuration from `FONDERIE_*` environment variables |
 | `internal/catalog` | the image catalogue (`helm/kelos` `catalog.json`), typed and validated; `testdata/catalog.json` is a real rendered one |
 | `internal/store` | Postgres store (pgx), embedded migrations in `migrations/NNNN_<name>.sql` |
 | `internal/store/storetest` | per-test databases on `FONDERIE_TEST_DATABASE_URL` |
 | `internal/queue` | the scheduler: per-key FIFO queues, coalescing, check gating, retries, cancel, restart recovery; no Kubernetes, GitHub or HTTP (`Runner`, `Heads` are interfaces) |
 | `internal/queue/queuetest` | in-memory `Store` (same contract as Postgres; `internal/queue`'s suite runs on both), fake `Runner`, `Heads`, `Clock` |
+| `internal/kelos` | the `queue.Runner` on Kelos Tasks (dynamic client on `kelos.dev/v1alpha2` `tasks`): the Task template, Start, Stop, ListOwned, and the Observer (informer) reporting each Task's end; `testdata/task-template.json` is composed from Hollingsworth's rendered image-build worker, `task.golden.json` its render (`go test ./internal/kelos -update` rewrites it) |
 | `internal/server` | HTTP server: `/healthz`, `/readyz`, graceful shutdown |
 
 ## Development workflow

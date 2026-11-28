@@ -30,7 +30,7 @@ USER 65532:65532
 # config.DefaultListen; FONDERIE_LISTEN changes it.
 EXPOSE 8080
 # No HEALTHCHECK: scratch has no shell or curl; probe GET /healthz (alive)
-# and GET /readyz (the database answers) instead.
+# and GET /readyz (builds recovered, the database answers) instead.
 # Exec form, so SIGTERM reaches the binary, which shuts down gracefully.
 # The subcommand is the container's args: `serve`, or `migrate` in the Job.
 ENTRYPOINT ["/fonderie"]

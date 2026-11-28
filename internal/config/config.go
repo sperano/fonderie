@@ -31,6 +31,7 @@ const (
 	EnvBuildKitServers         = "FONDERIE_BUILDKIT_SERVERS"
 	EnvBuildKitCertDir         = "FONDERIE_BUILDKIT_CERT_DIR"
 	EnvBuilderProbeInterval    = "FONDERIE_BUILDER_PROBE_INTERVAL"
+	EnvTickInterval            = "FONDERIE_TICK_INTERVAL"
 )
 
 // The defaults of the optional variables.
@@ -39,6 +40,7 @@ const (
 	DefaultKelosNamespace       = "kelos-agents"
 	DefaultReconcileInterval    = 15 * time.Minute
 	DefaultBuilderProbeInterval = time.Minute
+	DefaultTickInterval         = 10 * time.Second
 )
 
 // maxPort is the highest TCP port.
@@ -68,6 +70,9 @@ type Config struct {
 	BuildKitServers      map[string]string
 	BuildKitCertDir      string
 	BuilderProbeInterval time.Duration
+	// TickInterval is the period of the scheduler's tick: starting due
+	// builds and failing the Tasks past their deadline.
+	TickInterval time.Duration
 }
 
 // BuilderProbesEnabled reports whether the BuildKit servers are configured.
@@ -97,14 +102,15 @@ func Load(getenv func(string) string) (Config, error) {
 	if !namespacePattern.MatchString(c.KelosNamespace) {
 		note(fmt.Errorf("%s: %q is not a namespace name", EnvKelosNamespace, c.KelosNamespace))
 	}
-	c.CatalogFile = optionalFile(getenv, EnvCatalogFile, note)
-	c.TaskTemplateFile = optionalFile(getenv, EnvTaskTemplateFile, note)
+	c.CatalogFile = requiredFile(getenv, EnvCatalogFile, note)
+	c.TaskTemplateFile = requiredFile(getenv, EnvTaskTemplateFile, note)
 	c.DispatchKeyFile = optionalFile(getenv, EnvDispatchKeyFile, note)
 	c.WebhookSecretFile = optionalFile(getenv, EnvWebhookSecretFile, note)
 	c.APITokenFile = optionalFile(getenv, EnvAPITokenFile, note)
 	note(c.loadGitHubApp(getenv))
 	c.ReconcileInterval = interval(getenv, EnvReconcileInterval, DefaultReconcileInterval, note)
 	c.BuilderProbeInterval = interval(getenv, EnvBuilderProbeInterval, DefaultBuilderProbeInterval, note)
+	c.TickInterval = interval(getenv, EnvTickInterval, DefaultTickInterval, note)
 	note(c.loadBuildKit(getenv))
 	return c, errors.Join(errs...)
 }
@@ -145,6 +151,14 @@ func optionalFile(getenv func(string) string, name string, note func(error)) str
 		note(checkFile(name, path))
 	}
 	return path
+}
+
+// requiredFile is optionalFile for a variable that must be set.
+func requiredFile(getenv func(string) string, name string, note func(error)) string {
+	if getenv(name) == "" {
+		note(fmt.Errorf("%s is required", name))
+	}
+	return optionalFile(getenv, name, note)
 }
 
 func interval(getenv func(string) string, name string, def time.Duration, note func(error)) time.Duration {
