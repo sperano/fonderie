@@ -1,0 +1,76 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+)
+
+func validBuild() Build {
+	return Build{ID: "req-1", Image: "vigie", Environment: "hollingsworth", Kind: KindManual,
+		Ref: "main", State: StateQueued, RequestedBy: "eric", Source: SourceAPI}
+}
+
+func TestBuildValidate(t *testing.T) {
+	if err := validBuild().Validate(); err != nil {
+		t.Fatalf("valid build: %v", err)
+	}
+	cases := []struct {
+		name string
+		edit func(*Build)
+		want string
+	}{
+		{"empty id", func(b *Build) { b.ID = "" }, `invalid build: id "" must be 1 to 30 of [A-Za-z0-9-]`},
+		{"id too long", func(b *Build) { b.ID = strings.Repeat("a", MaxIDLength+1) },
+			`invalid build: id "` + strings.Repeat("a", MaxIDLength+1) + `" must be 1 to 30 of [A-Za-z0-9-]`},
+		{"id with underscore", func(b *Build) { b.ID = "a_b" }, `invalid build: id "a_b" must be 1 to 30 of [A-Za-z0-9-]`},
+		{"no image", func(b *Build) { b.Image = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
+		{"no environment", func(b *Build) { b.Environment = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
+		{"no ref", func(b *Build) { b.Ref = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
+		{"no requester", func(b *Build) { b.RequestedBy = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
+		{"kind", func(b *Build) { b.Kind = "nightly" }, `invalid build req-1: unknown kind "nightly"`},
+		{"source", func(b *Build) { b.Source = "cron" }, `invalid build req-1: unknown source "cron"`},
+		{"state", func(b *Build) { b.State = "paused" }, `invalid build req-1: unknown state "paused"`},
+		{"attempt", func(b *Build) { b.Attempt = -1 }, "invalid build req-1: attempt -1 is negative"},
+		{"result", func(b *Build) { b.Result = json.RawMessage("{") }, "invalid build req-1: result is not JSON"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := validBuild()
+			tc.edit(&b)
+			err := b.Validate()
+			if !errors.Is(err, ErrInvalid) || err.Error() != tc.want {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestIDOfMaximumLengthIsValid(t *testing.T) {
+	b := validBuild()
+	b.ID = strings.Repeat("A", MaxIDLength-1) + "-"
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStateFinished(t *testing.T) {
+	for s, want := range map[State]bool{
+		StateQueued: false, StateWaiting: false, StateRunning: false,
+		StateSucceeded: true, StateFailed: true, StateSuperseded: true,
+		StateDeferred: true, StateCancelled: true, "paused": false,
+	} {
+		if got := s.Finished(); got != want {
+			t.Errorf("%s.Finished() = %v, want %v", s, got, want)
+		}
+	}
+}
+
+func TestOpenHidesTheURLOnAParseError(t *testing.T) {
+	_, err := Open(context.Background(), "postgres://user:s3cret@host:notaport/db")
+	if err == nil || err.Error() != "database url invalid" {
+		t.Fatalf("err = %v, want \"database url invalid\"", err)
+	}
+}

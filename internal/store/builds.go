@@ -1,0 +1,231 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// MaxIDLength bounds a request id: the Kelos Task is named after it.
+const MaxIDLength = 30
+
+// uniqueViolation is Postgres' SQLSTATE for a duplicate key.
+const uniqueViolation = "23505"
+
+var idPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,30}$`)
+
+// Kind says how a build's ref is chosen.
+type Kind string
+
+const (
+	// KindManual builds the ref it was asked for, never merged with another.
+	KindManual Kind = "manual"
+	// KindBranchHead builds the head of a branch; newer pushes coalesce.
+	KindBranchHead Kind = "branch-head"
+)
+
+// Source says where a request came from.
+type Source string
+
+const (
+	SourceAPI       Source = "api"
+	SourcePush      Source = "push"
+	SourceReconcile Source = "reconcile"
+)
+
+// State is where a build is in its life.
+type State string
+
+const (
+	StateQueued     State = "queued"
+	StateWaiting    State = "waiting"
+	StateRunning    State = "running"
+	StateSucceeded  State = "succeeded"
+	StateFailed     State = "failed"
+	StateSuperseded State = "superseded"
+	StateDeferred   State = "deferred"
+	StateCancelled  State = "cancelled"
+)
+
+// ActiveStates are the states of a build not finished yet.
+var ActiveStates = []State{StateQueued, StateWaiting, StateRunning}
+
+var (
+	kinds   = []Kind{KindManual, KindBranchHead}
+	sources = []Source{SourceAPI, SourcePush, SourceReconcile}
+	states  = []State{StateQueued, StateWaiting, StateRunning, StateSucceeded,
+		StateFailed, StateSuperseded, StateDeferred, StateCancelled}
+)
+
+// Finished reports whether s is a final state.
+func (s State) Finished() bool {
+	return slices.Contains(states, s) && !slices.Contains(ActiveStates, s)
+}
+
+// ErrNotFound refuses an id no build has.
+var ErrNotFound = errors.New("build not found")
+
+// ErrExists refuses an Insert whose id is taken.
+var ErrExists = errors.New("build already exists")
+
+// ErrInvalid refuses a build or a state outside the schema's vocabulary.
+var ErrInvalid = errors.New("invalid build")
+
+// Build is one row of the builds table. Empty strings and nil pointers are
+// NULL in the optional columns.
+type Build struct {
+	ID          string
+	Image       string
+	Environment string
+	Kind        Kind
+	// Ref is the SHA or branch requested; SHA the commit resolved when
+	// the build is claimed.
+	Ref         string
+	Branch      string
+	SHA         string
+	State       State
+	RequestedBy string
+	Source      Source
+	NotBefore   *time.Time
+	// CreatedAt is the database's now() when Insert gets it zero.
+	CreatedAt  time.Time
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	TaskName   string
+	// Attempt counts from 1; Insert stores 1 when it is zero.
+	Attempt int
+	Result  json.RawMessage
+	Reason  string
+}
+
+// Validate checks the fields the schema constrains.
+func (b Build) Validate() error {
+	switch {
+	case !idPattern.MatchString(b.ID):
+		return fmt.Errorf("%w: id %q must be 1 to %d of [A-Za-z0-9-]", ErrInvalid, b.ID, MaxIDLength)
+	case b.Image == "" || b.Environment == "" || b.Ref == "" || b.RequestedBy == "":
+		return fmt.Errorf("%w %s: image, environment, ref and requested_by are required", ErrInvalid, b.ID)
+	case !slices.Contains(kinds, b.Kind):
+		return fmt.Errorf("%w %s: unknown kind %q", ErrInvalid, b.ID, b.Kind)
+	case !slices.Contains(sources, b.Source):
+		return fmt.Errorf("%w %s: unknown source %q", ErrInvalid, b.ID, b.Source)
+	case !slices.Contains(states, b.State):
+		return fmt.Errorf("%w %s: unknown state %q", ErrInvalid, b.ID, b.State)
+	case b.Attempt < 0:
+		return fmt.Errorf("%w %s: attempt %d is negative", ErrInvalid, b.ID, b.Attempt)
+	case b.Result != nil && !json.Valid(b.Result):
+		return fmt.Errorf("%w %s: result is not JSON", ErrInvalid, b.ID)
+	}
+	return nil
+}
+
+const buildColumns = `id, image, environment, kind, ref, branch, sha, state, requested_by,
+	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason`
+
+// Insert stores a new build; ErrExists when its id is taken.
+func (s *Store) Insert(ctx context.Context, b Build) error {
+	if err := b.Validate(); err != nil {
+		return err
+	}
+	attempt := max(b.Attempt, 1)
+	var created *time.Time
+	if !b.CreatedAt.IsZero() {
+		created = &b.CreatedAt
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO builds (`+buildColumns+`)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, coalesce($12, now()),
+			$13, $14, $15, $16, $17, $18)`,
+		b.ID, b.Image, b.Environment, b.Kind, b.Ref, null(b.Branch), null(b.SHA), b.State,
+		b.RequestedBy, b.Source, b.NotBefore, created, b.StartedAt, b.FinishedAt,
+		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason))
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == uniqueViolation {
+		return fmt.Errorf("%w: %s", ErrExists, b.ID)
+	}
+	return err
+}
+
+// Get returns the build with id; ErrNotFound without one.
+func (s *Store) Get(ctx context.Context, id string) (Build, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM builds WHERE id = $1`, id)
+	if err != nil {
+		return Build{}, err
+	}
+	b, err := pgx.CollectExactlyOneRow(rows, scanBuild)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Build{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return b, err
+}
+
+// ListActive returns the builds not finished yet (queued, waiting,
+// running), oldest first.
+func (s *Store) ListActive(ctx context.Context) ([]Build, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM builds
+		WHERE state = ANY($1) ORDER BY created_at, id`, ActiveStates)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanBuild)
+}
+
+// UpdateState moves a build to state with reason (empty clears it). It
+// stamps started_at the first time the build runs and finished_at when it
+// reaches a final state, both from the database clock.
+func (s *Store) UpdateState(ctx context.Context, id string, state State, reason string) error {
+	if !slices.Contains(states, state) {
+		return fmt.Errorf("%w %s: unknown state %q", ErrInvalid, id, state)
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE builds SET state = $2, reason = $3,
+			started_at = CASE WHEN $2 = 'running' THEN coalesce(started_at, now()) ELSE started_at END,
+			finished_at = CASE WHEN $4 THEN coalesce(finished_at, now()) ELSE finished_at END
+		WHERE id = $1`, id, state, null(reason), state.Finished())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	return nil
+}
+
+func scanBuild(row pgx.CollectableRow) (Build, error) {
+	var b Build
+	var branch, sha, taskName, reason *string
+	var result []byte
+	err := row.Scan(&b.ID, &b.Image, &b.Environment, &b.Kind, &b.Ref, &branch, &sha, &b.State,
+		&b.RequestedBy, &b.Source, &b.NotBefore, &b.CreatedAt, &b.StartedAt, &b.FinishedAt,
+		&taskName, &b.Attempt, &result, &reason)
+	b.Branch, b.SHA, b.TaskName, b.Reason = deref(branch), deref(sha), deref(taskName), deref(reason)
+	if result != nil {
+		b.Result = json.RawMessage(result)
+	}
+	return b, err
+}
+
+func null(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func nullJSON(r json.RawMessage) any {
+	if r == nil {
+		return nil
+	}
+	return string(r)
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
