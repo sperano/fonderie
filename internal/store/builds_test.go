@@ -36,6 +36,8 @@ func TestBuildValidate(t *testing.T) {
 		{"state", func(b *Build) { b.State = "paused" }, `invalid build req-1: unknown state "paused"`},
 		{"attempt", func(b *Build) { b.Attempt = -1 }, "invalid build req-1: attempt -1 is negative"},
 		{"result", func(b *Build) { b.Result = json.RawMessage("{") }, "invalid build req-1: result is not JSON"},
+		{"merged id", func(b *Build) { b.MergedIDs = []string{"req-2", "Req_3"} },
+			`invalid build req-1: merged id "Req_3" must be 1 to 30 of [a-z0-9-]`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

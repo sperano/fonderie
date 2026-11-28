@@ -250,3 +250,12 @@ func (c *Catalog) Lookup(image, environment string) (Image, error) {
 func (c *Catalog) Names() []string {
 	return slices.Sorted(maps.Keys(c.images))
 }
+
+// Images lists the catalogued images, sorted by name.
+func (c *Catalog) Images() []Image {
+	out := make([]Image, 0, len(c.images))
+	for _, name := range c.Names() {
+		out = append(out, c.images[name])
+	}
+	return out
+}

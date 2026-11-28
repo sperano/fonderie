@@ -9,8 +9,8 @@ import (
 )
 
 func TestLatestVersionCountsTheEmbeddedMigrations(t *testing.T) {
-	if got := LatestVersion(); got != 1 {
-		t.Fatalf("LatestVersion() = %d, want 1", got)
+	if got := LatestVersion(); got != 2 {
+		t.Fatalf("LatestVersion() = %d, want 2", got)
 	}
 }
 
