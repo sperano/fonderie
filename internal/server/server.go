@@ -1,6 +1,7 @@
 // Package server is fonderie's HTTP server. This version serves only the
-// probes: GET /healthz (the process is up) and GET /readyz (the database
-// answers a query within ReadyTimeout).
+// probes: GET /healthz (the process is up) and GET /readyz (the scheduler
+// has recovered its running builds and the database answers a query
+// within ReadyTimeout).
 package server
 
 import (
@@ -34,13 +35,15 @@ type Pinger interface {
 
 // Server serves the probes.
 type Server struct {
-	db  Pinger
-	log *slog.Logger
+	db Pinger
+	// started reports whether the scheduler recovered its running builds.
+	started func() bool
+	log     *slog.Logger
 }
 
-// New returns a server checking db for readiness.
-func New(db Pinger, log *slog.Logger) *Server {
-	return &Server{db: db, log: log}
+// New returns a server checking started, then db, for readiness.
+func New(db Pinger, started func() bool, log *slog.Logger) *Server {
+	return &Server{db: db, started: started, log: log}
 }
 
 // Handler routes the server's endpoints.
@@ -56,6 +59,10 @@ func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+	if !s.started() {
+		writeText(w, http.StatusServiceUnavailable, "starting")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), ReadyTimeout)
 	defer cancel()
 	if err := s.db.Ping(ctx); err != nil {

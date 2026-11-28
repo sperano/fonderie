@@ -22,11 +22,13 @@ func TestBuildValidate(t *testing.T) {
 		edit func(*Build)
 		want string
 	}{
-		{"empty id", func(b *Build) { b.ID = "" }, `invalid build: id "" must be 1 to 30 of [a-z0-9-]`},
+		{"empty id", func(b *Build) { b.ID = "" }, `invalid build: id "" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
 		{"id too long", func(b *Build) { b.ID = strings.Repeat("a", MaxIDLength+1) },
-			`invalid build: id "` + strings.Repeat("a", MaxIDLength+1) + `" must be 1 to 30 of [a-z0-9-]`},
-		{"uppercase id", func(b *Build) { b.ID = "Req-1" }, `invalid build: id "Req-1" must be 1 to 30 of [a-z0-9-]`},
-		{"id with underscore", func(b *Build) { b.ID = "a_b" }, `invalid build: id "a_b" must be 1 to 30 of [a-z0-9-]`},
+			`invalid build: id "` + strings.Repeat("a", MaxIDLength+1) + `" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
+		{"uppercase id", func(b *Build) { b.ID = "Req-1" }, `invalid build: id "Req-1" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
+		{"id with underscore", func(b *Build) { b.ID = "a_b" }, `invalid build: id "a_b" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
+		{"id ending in a dash", func(b *Build) { b.ID = "req-" }, `invalid build: id "req-" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
+		{"id starting with a dash", func(b *Build) { b.ID = "-req" }, `invalid build: id "-req" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
 		{"no image", func(b *Build) { b.Image = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
 		{"no environment", func(b *Build) { b.Environment = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
 		{"no ref", func(b *Build) { b.Ref = "" }, "invalid build req-1: image, environment, ref and requested_by are required"},
@@ -37,7 +39,7 @@ func TestBuildValidate(t *testing.T) {
 		{"attempt", func(b *Build) { b.Attempt = -1 }, "invalid build req-1: attempt -1 is negative"},
 		{"result", func(b *Build) { b.Result = json.RawMessage("{") }, "invalid build req-1: result is not JSON"},
 		{"merged id", func(b *Build) { b.MergedIDs = []string{"req-2", "Req_3"} },
-			`invalid build req-1: merged id "Req_3" must be 1 to 30 of [a-z0-9-]`},
+			`invalid build req-1: merged id "Req_3" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,11 +53,13 @@ func TestBuildValidate(t *testing.T) {
 	}
 }
 
-func TestIDOfMaximumLengthIsValid(t *testing.T) {
-	b := validBuild()
-	b.ID = strings.Repeat("a", MaxIDLength-1) + "-"
-	if err := b.Validate(); err != nil {
-		t.Fatal(err)
+func TestIDsOfTheExtremeLengthsAreValid(t *testing.T) {
+	for _, id := range []string{"a", "a-" + strings.Repeat("b", MaxIDLength-2)} {
+		b := validBuild()
+		b.ID = id
+		if err := b.Validate(); err != nil {
+			t.Fatalf("Validate(%q) = %v", id, err)
+		}
 	}
 }
 

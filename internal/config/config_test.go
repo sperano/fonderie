@@ -35,17 +35,43 @@ func certDir(t *testing.T) string {
 	return dir
 }
 
+// withRequired adds the required variables e does not set: the database
+// URL, and a catalogue and a template file in a temporary directory.
+func withRequired(t *testing.T, e env) env {
+	t.Helper()
+	dir := t.TempDir()
+	defaults := env{
+		EnvDatabaseURL:      testDatabaseURL,
+		EnvCatalogFile:      filepath.Join(dir, "catalog.json"),
+		EnvTaskTemplateFile: filepath.Join(dir, "task.json"),
+	}
+	for k, v := range defaults {
+		if _, ok := e[k]; ok {
+			continue
+		}
+		e[k] = v
+		if k != EnvDatabaseURL {
+			writeFile(t, dir, filepath.Base(v), "{}")
+		}
+	}
+	return e
+}
+
 func TestLoadDefaults(t *testing.T) {
-	c, err := Load(env{EnvDatabaseURL: testDatabaseURL}.get)
+	e := withRequired(t, env{})
+	c, err := Load(e.get)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Config{
 		DatabaseURL:          testDatabaseURL,
 		Listen:               ":8080",
+		CatalogFile:          e[EnvCatalogFile],
+		TaskTemplateFile:     e[EnvTaskTemplateFile],
 		KelosNamespace:       "kelos-agents",
 		ReconcileInterval:    15 * time.Minute,
 		BuilderProbeInterval: time.Minute,
+		TickInterval:         10 * time.Second,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("Load = %+v, want %+v", c, want)
@@ -74,6 +100,7 @@ func TestLoadEveryVariable(t *testing.T) {
 		EnvBuildKitServers:         `{"linux/amd64":"tcp://bk-amd64:1234","linux/arm64":"tcp://10.0.0.2:1234"}`,
 		EnvBuildKitCertDir:         certs,
 		EnvBuilderProbeInterval:    "30s",
+		EnvTickInterval:            "2s",
 	}
 	c, err := Load(e.get)
 	if err != nil {
@@ -95,6 +122,7 @@ func TestLoadEveryVariable(t *testing.T) {
 		BuildKitServers:         map[string]string{"linux/amd64": "tcp://bk-amd64:1234", "linux/arm64": "tcp://10.0.0.2:1234"},
 		BuildKitCertDir:         certs,
 		BuilderProbeInterval:    30 * time.Second,
+		TickInterval:            2 * time.Second,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("Load =\n%+v\nwant\n%+v", c, want)
@@ -104,14 +132,11 @@ func TestLoadEveryVariable(t *testing.T) {
 	}
 }
 
-// loadError runs Load on e (the database URL added unless e sets the key)
-// and returns its error text.
+// loadError runs Load on e (withRequired adding what e lacks) and returns
+// its error text.
 func loadError(t *testing.T, e env) string {
 	t.Helper()
-	if _, ok := e[EnvDatabaseURL]; !ok {
-		e[EnvDatabaseURL] = testDatabaseURL
-	}
-	_, err := Load(e.get)
+	_, err := Load(withRequired(t, e).get)
 	if err == nil {
 		t.Fatal("Load succeeded, want an error")
 	}
@@ -146,6 +171,10 @@ func TestLoadRefusesInvalidValues(t *testing.T) {
 		{"api token missing", env{EnvAPITokenFile: missing}, "FONDERIE_API_TOKEN_FILE: " + missing + " does not exist"},
 		{"reconcile not a duration", env{EnvReconcileInterval: "often"}, `FONDERIE_RECONCILE_INTERVAL: "often" is not a positive duration (such as 15m)`},
 		{"reconcile zero", env{EnvReconcileInterval: "0s"}, `FONDERIE_RECONCILE_INTERVAL: "0s" is not a positive duration (such as 15m)`},
+		{"catalogue unset", env{EnvCatalogFile: ""}, "FONDERIE_CATALOG_FILE is required"},
+		{"template unset", env{EnvTaskTemplateFile: ""}, "FONDERIE_TASK_TEMPLATE_FILE is required"},
+		{"tick not a duration", env{EnvTickInterval: "fast"}, `FONDERIE_TICK_INTERVAL: "fast" is not a positive duration (such as 15m)`},
+		{"tick zero", env{EnvTickInterval: "0s"}, `FONDERIE_TICK_INTERVAL: "0s" is not a positive duration (such as 15m)`},
 		{"probe negative", env{EnvBuilderProbeInterval: "-1m"}, `FONDERIE_BUILDER_PROBE_INTERVAL: "-1m" is not a positive duration (such as 15m)`},
 	}
 	for _, tc := range cases {

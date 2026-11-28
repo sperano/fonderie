@@ -85,7 +85,7 @@ func TestSubmitRefuses(t *testing.T) {
 		{"head of another branch", func(r *queue.Request) { r.Branch = "feature" }, queue.ErrInvalidRequest,
 			`invalid build request p1: branch "feature" is not one of image "app"'s onPush branches`},
 		{"invalid id", func(r *queue.Request) { r.ID = "P_1" }, store.ErrInvalid,
-			`invalid build: id "P_1" must be 1 to 30 of [a-z0-9-]`},
+			`invalid build: id "P_1" must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

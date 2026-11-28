@@ -18,7 +18,7 @@ func (e env) get(name string) string { return e[name] }
 
 func runWith(args []string, e env) (int, string) {
 	var stderr bytes.Buffer
-	code := run(context.Background(), args, e.get, &stderr)
+	code := run(context.Background(), args, e.get, &stderr, deps{kube: noKube})
 	return code, stderr.String()
 }
 
@@ -59,7 +59,8 @@ func TestMigrateRequiresTheDatabaseURL(t *testing.T) {
 func TestServeRefusesAnInvalidConfiguration(t *testing.T) {
 	code, out := runWith([]string{"serve"}, env{config.EnvListen: "nope"})
 	_, errText := loggedError(t, out)
-	want := "FONDERIE_DATABASE_URL is required\nFONDERIE_LISTEN: \"nope\" is not host:port"
+	want := "FONDERIE_DATABASE_URL is required\nFONDERIE_LISTEN: \"nope\" is not host:port\n" +
+		"FONDERIE_CATALOG_FILE is required\nFONDERIE_TASK_TEMPLATE_FILE is required"
 	if code != exitFailure || errText != want {
 		t.Fatalf("serve = %d %q, want %d %q", code, errText, exitFailure, want)
 	}
@@ -67,7 +68,7 @@ func TestServeRefusesAnInvalidConfiguration(t *testing.T) {
 
 func TestServeRefusesABehindSchema(t *testing.T) {
 	dbURL := storetest.Database(t)
-	code, out := runWith([]string{"serve"}, env{config.EnvDatabaseURL: dbURL, config.EnvListen: "127.0.0.1:0"})
+	code, out := runWith([]string{"serve"}, serveEnv(dbURL))
 	_, errText := loggedError(t, out)
 	want := "database schema is behind: it is at version 0, this binary needs 2: run `fonderie migrate` first"
 	if code != exitFailure || errText != want {

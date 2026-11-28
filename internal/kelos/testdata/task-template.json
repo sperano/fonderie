@@ -1,0 +1,222 @@
+{
+  "apiVersion": "kelos.dev/v1alpha2",
+  "kind": "Task",
+  "metadata": {
+    "labels": {
+      "kelos.spe.quebec/profile": "image-build-runner",
+      "kelos.spe.quebec/mode": "model-free",
+      "image-build.spe.quebec/image": "{{.Image}}"
+    }
+  },
+  "spec": {
+    "prompt": "Image build request (no model runs).\n\nrequest: {{.Request}}\nimage: {{.Image}}\nenvironment: {{.Environment}}\nref: {{.Ref}}\nattempt: {{.Attempt}}\n",
+    "ttlSecondsAfterFinished": 7200,
+    "worker": {
+      "type": "opencode",
+      "image": "ericsperano/kelos-image-builder:dev-20261114-160838-8c869d4",
+      "credentials": {
+        "type": "none"
+      },
+      "podOverrides": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchExpressions": [
+                    {
+                      "key": "node-role.kubernetes.io/control-plane",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "serviceAccountName": "image-build-runner",
+        "activeDeadlineSeconds": 14400,
+        "labels": {
+          "image-build.spe.quebec/runner": "true"
+        },
+        "resources": {
+          "limits": {
+            "memory": "1Gi"
+          },
+          "requests": {
+            "cpu": "100m",
+            "memory": "256Mi"
+          }
+        },
+        "env": [
+          {
+            "name": "IMAGE_BUILD_NAMESPACE",
+            "value": "kelos-agents"
+          },
+          {
+            "name": "IMAGE_BUILD_CATALOG",
+            "value": "/opt/image-build-runner/catalog.json"
+          },
+          {
+            "name": "IMAGE_BUILD_PIN_REPOSITORY",
+            "value": "sperano/hollingsworth"
+          },
+          {
+            "name": "IMAGE_BUILD_PIN_BASE",
+            "value": "main"
+          },
+          {
+            "name": "IMAGE_BUILD_REGISTRY_USERNAME",
+            "value": "ericsperano"
+          },
+          {
+            "name": "IMAGE_BUILD_REGISTRY_TOKEN_FILE",
+            "value": "/etc/image-build/registry/token"
+          },
+          {
+            "name": "IMAGE_BUILD_BUILDKIT_CERT_DIR",
+            "value": "/etc/image-build/buildkit"
+          },
+          {
+            "name": "IMAGE_BUILD_BUILDKIT_SERVERS",
+            "value": "{\"linux/amd64\":\"tcp://buildkit-publish-amd64.buildkit.svc:1234\",\"linux/arm64\":\"tcp://buildkit-publish-arm64.buildkit.svc:1234\"}"
+          },
+          {
+            "name": "IMAGE_BUILD_GITHUB_APP_DIR",
+            "value": "/etc/image-build/github-app"
+          },
+          {
+            "name": "IMAGE_BUILD_OPENER_TOKEN_FILE",
+            "value": "/etc/image-build/github-opener/GITHUB_TOKEN"
+          },
+          {
+            "name": "IMAGE_BUILD_PR_LABEL",
+            "value": "kelos:no-review"
+          },
+          {
+            "name": "IMAGE_BUILD_LOCK_WAIT_SECONDS",
+            "value": "7200"
+          },
+          {
+            "name": "IMAGE_BUILD_LEASE_SECONDS",
+            "value": "120"
+          },
+          {
+            "name": "IMAGE_BUILD_POLL_SECONDS",
+            "value": "15"
+          },
+          {
+            "name": "IMAGE_BUILD_QUIET_SECONDS",
+            "value": "300"
+          },
+          {
+            "name": "IMAGE_BUILD_MAX_WAIT_SECONDS",
+            "value": "1800"
+          },
+          {
+            "name": "IMAGE_BUILD_MAX_ATTEMPTS",
+            "value": "3"
+          },
+          {
+            "name": "IMAGE_BUILD_WORKDIR",
+            "value": "/work"
+          },
+          {
+            "name": "GIT_AUTHOR_NAME",
+            "value": "Éric Spérano"
+          },
+          {
+            "name": "GIT_AUTHOR_EMAIL",
+            "value": "eric.sperano@gmail.com"
+          },
+          {
+            "name": "HOME",
+            "value": "/work"
+          },
+          {
+            "name": "PYTHONPATH",
+            "value": "/opt/image-build-runner"
+          }
+        ],
+        "volumeMounts": [
+          {
+            "name": "runner",
+            "mountPath": "/kelos_entrypoint.sh",
+            "subPath": "image_build.py",
+            "readOnly": true
+          },
+          {
+            "name": "runner",
+            "mountPath": "/opt/image-build-runner",
+            "readOnly": true
+          },
+          {
+            "name": "work",
+            "mountPath": "/work"
+          },
+          {
+            "name": "registry",
+            "mountPath": "/etc/image-build/registry",
+            "readOnly": true
+          },
+          {
+            "name": "buildkit",
+            "mountPath": "/etc/image-build/buildkit",
+            "readOnly": true
+          },
+          {
+            "name": "github-app",
+            "mountPath": "/etc/image-build/github-app",
+            "readOnly": true
+          },
+          {
+            "name": "github-opener",
+            "mountPath": "/etc/image-build/github-opener",
+            "readOnly": true
+          }
+        ],
+        "volumes": [
+          {
+            "name": "runner",
+            "configMap": {
+              "name": "image-build-runner",
+              "defaultMode": 365
+            }
+          },
+          {
+            "name": "work",
+            "emptyDir": {}
+          },
+          {
+            "name": "registry",
+            "secret": {
+              "secretName": "image-build-registry",
+              "optional": true
+            }
+          },
+          {
+            "name": "buildkit",
+            "secret": {
+              "secretName": "buildkit-publish-client-image-build-runner",
+              "optional": true
+            }
+          },
+          {
+            "name": "github-app",
+            "secret": {
+              "secretName": "github-app",
+              "optional": true
+            }
+          },
+          {
+            "name": "github-opener",
+            "secret": {
+              "secretName": "github-token",
+              "optional": true
+            }
+          }
+        ]
+      }
+    }
+  }
+}
