@@ -1,7 +1,7 @@
 -- The scheduler's columns and invariants. first_seen_at is when a
 -- branch-head row's first request arrived (its quiet window never ends
--- after first_seen_at + maxWaitSeconds); merged_ids are the request ids a
--- newer head of the same branch superseded into this row.
+-- after first_seen_at + maxWaitSeconds); merged_ids are the ids of the
+-- branch-head requests of the same key and branch merged into this row.
 ALTER TABLE builds ADD COLUMN first_seen_at timestamptz;
 ALTER TABLE builds ADD COLUMN merged_ids text[] NOT NULL DEFAULT '{}';
 

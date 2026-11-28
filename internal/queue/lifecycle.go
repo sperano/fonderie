@@ -68,32 +68,6 @@ func (s *Scheduler) maxAttempts(b store.Build) int {
 	return img.OnPush.MaxAttempts
 }
 
-// Cancel stops a build: a queued or waiting one is cancelled at once, a
-// running one has its Task stopped first (a Stop error leaves it running).
-// Either way the key is free for the next tick. ErrNotCancellable for a
-// finished build, store.ErrNotFound for an unknown id.
-func (s *Scheduler) Cancel(ctx context.Context, id string) (store.Build, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	b, err := s.store.FindRequest(ctx, id)
-	if err != nil {
-		return store.Build{}, err
-	}
-	if b.State.Finished() {
-		return store.Build{}, fmt.Errorf("%w: %s is %s", ErrNotCancellable, b.ID, b.State)
-	}
-	if b.State == store.StateRunning && b.TaskName != "" {
-		if err := s.runner.Stop(ctx, b.TaskName); err != nil {
-			return store.Build{}, fmt.Errorf("stop %s: %w", b.TaskName, err)
-		}
-	}
-	b = finish(b, store.StateCancelled, ReasonCancelled, b.Result, s.clock.Now())
-	if err := s.store.Update(ctx, b); err != nil {
-		return store.Build{}, err
-	}
-	return b, nil
-}
-
 // Recover reconciles the running rows with the Tasks found at start-up: a
 // row whose Task is in existing keeps running (adopting the Task's name
 // when the row has none: a crash between Start and storing it), any other

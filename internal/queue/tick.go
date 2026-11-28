@@ -3,7 +3,6 @@ package queue
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/sperano/fonderie/internal/store"
@@ -17,20 +16,76 @@ import (
 // row queued with the error as its reason and ends the key's turn until
 // the next tick. Errors of one key do not stop the others; they are
 // returned joined.
+//
+// Tick holds the mutex only while it reads and writes the store: it reads
+// the check runs before it claims the rows (a row whose SHA changed in
+// between waits with ReasonChecksUnread), and it starts the claimed rows'
+// Tasks after releasing it (see start).
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	active, err := s.store.ListActive(ctx)
+	commits, err := s.commitsToCheck(ctx, now)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, pending := range idleQueues(active) {
-		if err := s.tickKey(ctx, pending, now); err != nil {
+	reads := s.readChecks(ctx, commits)
+	claimed, errs := s.claimDue(ctx, now, reads)
+	for _, b := range claimed {
+		if err := s.start(ctx, b); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// commitsToCheck lists the commits whose check runs the due branch-head
+// rows of the idle keys wait on, up to each key's first row that is ready
+// without checks.
+func (s *Scheduler) commitsToCheck(ctx context.Context, now time.Time) ([]commit, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active, err := s.store.ListActive(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var commits []commit
+	for _, pending := range idleQueues(active) {
+		for _, b := range pending {
+			if !due(b, now) {
+				continue
+			}
+			img, gated, reason := s.gate(b)
+			if gated {
+				commits = append(commits, commit{img.Repository, b.SHA})
+				continue
+			}
+			if reason == "" {
+				break
+			}
+		}
+	}
+	return commits, nil
+}
+
+// claimDue marks running, for every idle key, the first due row that is
+// ready, and returns the claimed rows.
+func (s *Scheduler) claimDue(ctx context.Context, now time.Time, reads map[commit]checkRead) ([]store.Build, []error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active, err := s.store.ListActive(ctx)
+	if err != nil {
+		return nil, []error{err}
+	}
+	var claimed []store.Build
+	var errs []error
+	for _, pending := range idleQueues(active) {
+		b, ok, err := s.claimKey(ctx, pending, now, reads)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case ok:
+			claimed = append(claimed, b)
+		}
+	}
+	return claimed, errs
 }
 
 // idleQueues groups the pending rows of the keys with no running build,
@@ -61,24 +116,24 @@ func idleQueues(active []store.Build) [][]store.Build {
 	return queues
 }
 
-func (s *Scheduler) tickKey(ctx context.Context, pending []store.Build, now time.Time) error {
+func (s *Scheduler) claimKey(ctx context.Context, pending []store.Build, now time.Time, reads map[commit]checkRead) (store.Build, bool, error) {
 	for _, b := range pending {
 		if !due(b, now) {
 			continue
 		}
-		ready, reason, err := s.ready(ctx, b)
-		if err != nil {
-			return err
-		}
-		if !ready {
+		if ready, reason := s.ready(b, reads); !ready {
 			if err := s.wait(ctx, b, reason); err != nil {
-				return err
+				return store.Build{}, false, err
 			}
 			continue
 		}
-		return s.start(ctx, b, now)
+		b.State, b.Reason, b.StartedAt = store.StateRunning, "", ptr(now)
+		if err := s.store.Update(ctx, b); err != nil {
+			return store.Build{}, false, err
+		}
+		return b, true, nil
 	}
-	return nil
+	return store.Build{}, false, nil
 }
 
 // due: not_before is unset or not in the future.
@@ -92,26 +147,5 @@ func (s *Scheduler) wait(ctx context.Context, b store.Build, reason string) erro
 		return nil
 	}
 	b.State, b.Reason = store.StateWaiting, reason
-	return s.store.Update(ctx, b)
-}
-
-// start claims the key (state running) before creating the Task, so a
-// crash between the two leaves a running row Recover marks lost rather
-// than a Task no row knows. A Start error puts the row back to queued.
-func (s *Scheduler) start(ctx context.Context, b store.Build, now time.Time) error {
-	queued := b
-	b.State, b.Reason, b.StartedAt = store.StateRunning, "", ptr(now)
-	if err := s.store.Update(ctx, b); err != nil {
-		return err
-	}
-	name, err := s.runner.Start(ctx, b)
-	if err != nil {
-		queued.State, queued.Reason = store.StateQueued, fmt.Sprintf("start failed: %v", err)
-		if uerr := s.store.Update(ctx, queued); uerr != nil {
-			return errors.Join(err, uerr)
-		}
-		return fmt.Errorf("start %s: %w", b.ID, err)
-	}
-	b.TaskName = name
 	return s.store.Update(ctx, b)
 }

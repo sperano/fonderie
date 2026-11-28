@@ -33,10 +33,15 @@ func (s *Store) Update(ctx context.Context, b Build) error {
 }
 
 // FindRequest returns the build a request id names: the row with that id,
-// else the row that merged it. ErrNotFound when neither exists.
+// else the oldest row that merged it. ErrNotFound when neither exists.
+// The merged-id half is a containment (@>) so that builds_merged_ids, a
+// GIN index, serves it.
 func (s *Store) FindRequest(ctx context.Context, id string) (Build, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM builds
-		WHERE id = $1 OR $1 = ANY(merged_ids) ORDER BY id = $1 DESC, created_at, id COLLATE "C" LIMIT 1`, id)
+	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM (
+			SELECT *, 0 AS merged FROM builds WHERE id = $1
+			UNION ALL
+			SELECT *, 1 FROM builds WHERE merged_ids @> ARRAY[$1]::text[]
+		) found ORDER BY merged, created_at, id COLLATE "C" LIMIT 1`, id)
 	if err != nil {
 		return Build{}, err
 	}

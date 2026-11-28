@@ -264,3 +264,53 @@ func TestAPushDuringARunningBuildQueuesOneRowStartedAfterCompleted(t *testing.T)
 		}
 	})
 }
+
+func TestSubmitBranchHeadAcceptsItsSHAAsRef(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		r := push("p1", "main", shaA)
+		r.Ref = shaA
+		h.submit(t, r)
+		if got := h.get(t, "p1"); got.Ref != shaA || got.SHA != shaA {
+			t.Fatalf("ref %q sha %q, want both %s", got.Ref, got.SHA, shaA)
+		}
+	})
+}
+
+func TestAPushOfAnotherKeyIsNotMerged(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, push("p1", "main", shaA))
+		other := push("o1", "main", shaB)
+		other.Image = "plain"
+		_, outcome, err := h.s.Submit(context.Background(), other)
+		if err != nil || outcome != queue.OutcomeCreated {
+			t.Fatalf("Submit(o1) = %v, %v; want created", outcome, err)
+		}
+		if got := h.activeIDs(t); !slices.Equal(got, []string{"o1", "p1"}) {
+			t.Fatalf("active = %v, want p1 and o1", got)
+		}
+		if got := h.get(t, "p1"); got.SHA != shaA || got.MergedIDs != nil {
+			t.Fatalf("p1 sha %s merged %v, want %s and none", got.SHA, got.MergedIDs, shaA)
+		}
+	})
+}
+
+func TestANewHeadMergedIntoARetryStartsAtAttemptOne(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.runningHead(t, "p1", shaA)
+		h.complete(t, "p1", queue.StatusFailed, "x")
+		if got := h.get(t, "p1"); got.Attempt != 2 {
+			t.Fatalf("setup: attempt %d, want 2", got.Attempt)
+		}
+		h.submit(t, push("p2", "main", shaB))
+		got := h.get(t, "p1")
+		wantState(t, got, store.StateQueued, "")
+		if got.Attempt != 1 || got.SHA != shaB {
+			t.Fatalf("attempt %d sha %s, want 1 at %s", got.Attempt, got.SHA, shaB)
+		}
+		h.passChecks(shaB)
+		h.clock.Advance(quiet)
+		h.tick(t)
+		h.complete(t, "p1", queue.StatusFailed, "y")
+		wantState(t, h.get(t, "p1"), store.StateQueued, "attempt 1 failed: y")
+	})
+}

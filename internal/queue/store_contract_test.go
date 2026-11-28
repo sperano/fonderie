@@ -83,6 +83,8 @@ func TestStoreUpdateWritesTheMutableColumns(t *testing.T) {
 		}
 		cleared := want
 		cleared.MergedIDs, cleared.Result, cleared.NotBefore, cleared.TaskName = nil, nil, nil, ""
+		cleared.Branch, cleared.SHA, cleared.Reason = "", "", ""
+		cleared.StartedAt, cleared.FinishedAt, cleared.FirstSeenAt = nil, nil, nil
 		if err := st.Update(ctx, cleared); err != nil {
 			t.Fatal(err)
 		}
@@ -121,6 +123,11 @@ func TestStoreKeepsOneRunningBuildPerKey(t *testing.T) {
 		if err := st.Update(ctx, row("q1", "app", store.StateRunning, 1)); err != nil {
 			t.Fatalf("once r1 finished: %v", err)
 		}
+		lab := row("r3", "app", store.StateRunning, 4)
+		lab.Environment = "lab"
+		if err := st.Insert(ctx, lab); err != nil {
+			t.Fatalf("app/lab beside a running app/prod: %v", err)
+		}
 	})
 }
 
@@ -135,6 +142,11 @@ func TestStoreKeepsOnePendingHeadPerBranch(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustInsert(t, st, headRow("p2", "main", store.StateQueued))
+		lab := headRow("l1", "main", store.StateQueued)
+		lab.Environment = "lab"
+		if err := st.Insert(ctx, lab); err != nil {
+			t.Fatalf("app/lab main beside a pending app/prod main: %v", err)
+		}
 	})
 }
 
@@ -161,23 +173,33 @@ func TestStoreFindRequestPrefersTheOldestMergingRow(t *testing.T) {
 	eachRawStore(t, func(t *testing.T, st queue.Store) {
 		older, newer := row("a", "app", store.StateFailed, 0), row("b", "tool", store.StateQueued, 1)
 		older.MergedIDs, newer.MergedIDs = []string{"x"}, []string{"x"}
-		mustInsert(t, st, newer, older)
+		// Same created_at: ids sort bytewise ("a-2" before "a1"), which a
+		// locale collation would reverse.
+		tiedA, tiedB := row("a1", "plain", store.StateFailed, 7), row("a-2", "plain", store.StateFailed, 7)
+		tiedA.MergedIDs, tiedB.MergedIDs = []string{"y"}, []string{"y"}
+		mustInsert(t, st, newer, older, tiedA, tiedB)
 		got, err := st.FindRequest(context.Background(), "x")
 		if err != nil || got.ID != "a" {
 			t.Fatalf("FindRequest(x) = %s, %v; want a", got.ID, err)
+		}
+		got, err = st.FindRequest(context.Background(), "y")
+		if err != nil || got.ID != "a-2" {
+			t.Fatalf("FindRequest(y) = %s, %v; want a-2", got.ID, err)
 		}
 	})
 }
 
 func TestStoreListActiveOrder(t *testing.T) {
 	eachRawStore(t, func(t *testing.T, st queue.Store) {
-		mustInsert(t, st, row("b", "app", store.StateQueued, 1), row("a-2", "tool", store.StateWaiting, 1),
-			row("c", "plain", store.StateRunning, 0), row("d", "app", store.StateSucceeded, 0))
+		mustInsert(t, st, row("b", "app", store.StateQueued, 1), row("a1", "x", store.StateQueued, 1),
+			row("a-2", "tool", store.StateWaiting, 1), row("c", "plain", store.StateRunning, 0),
+			row("d", "app", store.StateSucceeded, 0))
 		got, err := st.ListActive(context.Background())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []string{"c", "a-2", "b"}; !reflect.DeepEqual(ids(got), want) {
+		// "a-2" before "a1": bytewise, where a locale collation reverses them.
+		if want := []string{"c", "a-2", "a1", "b"}; !reflect.DeepEqual(ids(got), want) {
 			t.Fatalf("ListActive = %v, want %v", ids(got), want)
 		}
 	})

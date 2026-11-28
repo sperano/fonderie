@@ -42,6 +42,11 @@ type Runner struct {
 	StartErr, StopErr error
 	Started           []store.Build
 	Stopped           []string
+	// OnStart and OnStop, when set, run first in every Start or Stop,
+	// without the fake's lock: a test acts there while the call is in
+	// flight.
+	OnStart func(b store.Build)
+	OnStop  func(taskName string)
 }
 
 // TaskName is the name the fake gives a build's Task.
@@ -49,6 +54,9 @@ func TaskName(id string, attempt int) string { return fmt.Sprintf("image-build-%
 
 // Start records b and returns its Task name, or StartErr.
 func (r *Runner) Start(_ context.Context, b store.Build) (string, error) {
+	if r.OnStart != nil {
+		r.OnStart(b)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.StartErr != nil {
@@ -60,6 +68,9 @@ func (r *Runner) Start(_ context.Context, b store.Build) (string, error) {
 
 // Stop records taskName, or returns StopErr.
 func (r *Runner) Stop(_ context.Context, taskName string) error {
+	if r.OnStop != nil {
+		r.OnStop(taskName)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.StopErr != nil {
@@ -88,6 +99,9 @@ type Heads struct {
 	Err error
 	// Calls counts the Checks calls.
 	Calls int
+	// OnChecks, when set, runs first in every Checks call, without the
+	// fake's lock.
+	OnChecks func(repository, sha string)
 }
 
 // NewHeads returns a fake with no check runs.
@@ -102,6 +116,9 @@ func (h *Heads) Set(repository, sha string, runs ...queue.CheckRun) {
 
 // Checks returns the runs Set gave, or Err.
 func (h *Heads) Checks(_ context.Context, repository, sha string) ([]queue.CheckRun, error) {
+	if h.OnChecks != nil {
+		h.OnChecks(repository, sha)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.Calls++

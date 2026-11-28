@@ -200,3 +200,27 @@ func TestAStartErrorOfOneKeyDoesNotStopTheOthers(t *testing.T) {
 		}
 	})
 }
+
+func TestARowWhoseSHAChangedWhileReadingChecksWaits(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.passChecks(shaA)
+		h.passChecks(shaB)
+		h.submit(t, push("p1", "main", shaA))
+		// At the max wait, a newer head is due at once.
+		h.clock.Advance(maxWait)
+		h.heads.OnChecks = func(string, string) {
+			h.heads.OnChecks = nil
+			h.submit(t, push("p2", "main", shaB))
+		}
+		h.tick(t)
+		got := h.get(t, "p1")
+		wantState(t, got, store.StateWaiting, queue.ReasonChecksUnread)
+		if got.SHA != shaB || len(h.runner.Started) != 0 {
+			t.Fatalf("sha %s, started %v; want shaB not started", got.SHA, h.runner.StartedIDs())
+		}
+		h.tick(t)
+		if got := h.get(t, "p1"); got.State != store.StateRunning || got.SHA != shaB {
+			t.Fatalf("next tick: %s at %s, want running shaB", got.State, got.SHA)
+		}
+	})
+}

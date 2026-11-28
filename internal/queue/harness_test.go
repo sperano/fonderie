@@ -13,7 +13,8 @@ import (
 	"github.com/sperano/fonderie/internal/store/storetest"
 )
 
-// t0 is the tests' start time; whole seconds, as Postgres keeps them.
+// t0 is the tests' start time, in whole seconds so that times read back
+// from Postgres (microseconds) equal those of the in-memory store.
 var t0 = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 
 // The timings of image "app" in testCatalog.

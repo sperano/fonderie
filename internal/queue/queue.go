@@ -4,7 +4,8 @@
 // gated by a quiet window and the catalogue's required checks. It talks to
 // neither Kubernetes nor GitHub: starting a build goes through a Runner,
 // check runs through Heads. The store is the truth; the scheduler keeps no
-// state of its own between calls, and one mutex serializes them.
+// state of its own between calls. One mutex serializes its store reads and
+// writes; the Runner and Heads calls run without it.
 package queue
 
 import (
@@ -128,7 +129,8 @@ var (
 )
 
 // Scheduler owns the queues. Its methods are safe for concurrent use: one
-// mutex serializes them.
+// mutex serializes their store reads and writes, never held across a
+// Runner or Heads call.
 type Scheduler struct {
 	mu      sync.Mutex
 	store   Store

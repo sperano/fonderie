@@ -13,8 +13,8 @@ import (
 
 // Request asks for a build.
 type Request struct {
-	// ID is the request id, chosen by the requester (the CLI's
-	// --request, a push delivery id).
+	// ID is the request id, chosen by the requester; resubmitting it
+	// returns the build it already names.
 	ID          string
 	Image       string
 	Environment string
@@ -138,8 +138,9 @@ func (s *Scheduler) pendingHead(ctx context.Context, k key, branch string) (stor
 
 // mergeHead folds r into the pending row b. The id is always recorded; a
 // SHA the row already has changes nothing else. A newer head (the later
-// arrival) replaces the SHA, goes back to queued and restarts the quiet
-// window, capped at first_seen_at + maxWaitSeconds.
+// arrival) replaces the SHA, goes back to queued at attempt 1 (a retry's
+// failures were the old SHA's) and restarts the quiet window, capped at
+// first_seen_at + maxWaitSeconds.
 func mergeHead(b store.Build, r Request, onPush *catalog.OnPush, now time.Time) store.Build {
 	b.MergedIDs = append(slices.Clone(b.MergedIDs), r.ID)
 	if r.SHA == b.SHA {
@@ -150,7 +151,7 @@ func mergeHead(b store.Build, r Request, onPush *catalog.OnPush, now time.Time) 
 		firstSeen = *b.FirstSeenAt
 	}
 	b.Ref, b.SHA = r.SHA, r.SHA
-	b.State, b.Reason = store.StateQueued, ""
+	b.State, b.Reason, b.Attempt = store.StateQueued, "", 1
 	b.NotBefore = ptr(quietUntil(now, firstSeen, onPush))
 	return b
 }
