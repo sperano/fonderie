@@ -121,7 +121,7 @@ A `POST` with a valid bearer is accepted whatever its signature header.
 
 | Method and path | Auth | Answers |
 |---|---|---|
-| `POST /api/v1/builds` | signature or bearer | 201 and the build, queued as a `manual` build with `source: api`; 200 and the build as it is when `id` is known (a reconnect, whatever the rest of the body); 400 `{"problems": [...]}`; 401; 403; 413 for a body over 16 KiB |
+| `POST /api/v1/builds` | signature or bearer | 201 and the build, queued as a `manual` build with `source: api`; 200 and the build as it is when `id` is known (a reconnect; the rest of the body must still be valid); 400 `{"problems": [...]}`; 401; 403; 413 for a body over 16 KiB |
 | `GET /api/v1/builds/{id}` | bearer | 200 and the build (also found by an id a branch-head build merged); 404 `{"error": "build not found"}` |
 | `DELETE /api/v1/builds/{id}` | bearer | cancels a queued, waiting or running build (a running one has its Task deleted first): 200 and the build; 404; 409 `{"error": "not cancellable", "state": "<state>"}` for a finished one; 400 `{"problems": [...]}` for a bad `X-Fonderie-Actor` |
 | `GET /api/v1/queues` | bearer | 200 and the snapshot |
@@ -184,8 +184,11 @@ data: <the snapshot JSON, one line>
 one at connect and one after every change of the builds (a submit, a
 start, an end, a retry, a cancel). A client slower than the changes gets
 the latest snapshot, not a backlog: changes made while one event is
-pending fold into it. A `: keepalive` comment line follows every 15 s. The
-stream ends when the client leaves, a write stalls 10 s, or the server
+pending fold into it. The open streams share their reads of the queues:
+one change costs at most two reads, whatever the number of streams, and a
+read over 5 s fails. A `: keepalive` comment line follows every 15 s. The
+stream ends when the client leaves, a write stalls 10 s, a read fails, or
+the server
 shuts down (SIGTERM ends the streams before the 10 s drain), so a client
 reconnects.
 

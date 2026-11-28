@@ -164,3 +164,16 @@ func TestARotatedKeyAppliesAtOnce(t *testing.T) {
 		t.Fatalf("new key = %d, want 201", rec.Code)
 	}
 }
+
+func TestARotatedTokenAppliesAtOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := writeFile(t, dir, "token", "old")
+	h := newAPI(t, func(o *Options) { o.APITokenFile = path })
+	writeFile(t, dir, "token", "new")
+	if rec := h.call(t, http.MethodGet, "/api/v1/queues", "", "Authorization", "Bearer old"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("old token = %d, want 401", rec.Code)
+	}
+	if rec := h.call(t, http.MethodGet, "/api/v1/queues", "", "Authorization", "Bearer new"); rec.Code != http.StatusOK {
+		t.Fatalf("new token = %d, want 200", rec.Code)
+	}
+}

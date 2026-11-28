@@ -7,7 +7,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -15,10 +17,13 @@ import (
 const eventsPath = "/api/v1/events"
 
 // streamWriter hands each write of an event stream to the test through
-// frames (unbuffered: a write blocks until the test reads it).
+// frames (unbuffered: a write blocks until the test reads it), and records
+// the write deadline set before each.
 type streamWriter struct {
-	header http.Header
-	frames chan string
+	header    http.Header
+	frames    chan string
+	mu        sync.Mutex
+	deadlines []time.Time
 }
 
 func newStreamWriter() *streamWriter {
@@ -34,7 +39,12 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (w *streamWriter) SetWriteDeadline(time.Time) error { return nil }
+func (w *streamWriter) SetWriteDeadline(d time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.deadlines = append(w.deadlines, d)
+	return nil
+}
 
 // stream serves an event stream to w until ctx ends; the returned channel
 // closes when the handler returns.
@@ -112,6 +122,29 @@ func TestEventsSendASnapshotAtConnectThenOnEveryChange(t *testing.T) {
 	}
 	if len(h.ticks.periods) != 1 || h.ticks.periods[0] != KeepaliveInterval {
 		t.Errorf("keepalive periods = %v, want [%v]", h.ticks.periods, KeepaliveInterval)
+	}
+}
+
+func TestEventsSetAWriteDeadlineBeforeEveryFrame(t *testing.T) {
+	h := newAPI(t, nil)
+	h.srv.wallNow = h.clock.Now
+	ctx, cancel := context.WithCancel(context.Background())
+	w := newStreamWriter()
+	done := h.stream(ctx, w)
+	receive(t, w.frames, "connect frame")
+	const later = time.Minute
+	h.clock.Advance(later)
+	h.mustSubmit(t, "r1")
+	receive(t, w.frames, "frame after a submit")
+	h.clock.Advance(later)
+	h.ticks.fire()
+	receive(t, w.frames, "keepalive")
+	cancel()
+	receive(t, done, "handler return")
+	want := []time.Time{t0.Add(frameWriteTimeout), t0.Add(later + frameWriteTimeout),
+		t0.Add(2*later + frameWriteTimeout)}
+	if !slices.Equal(w.deadlines, want) {
+		t.Fatalf("deadlines = %v, want %v", w.deadlines, want)
 	}
 }
 

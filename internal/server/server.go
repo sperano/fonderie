@@ -1,6 +1,6 @@
 // Package server is fonderie's HTTP server: the probes (GET /healthz, GET
-// /readyz) and the API under /api/v1 (submit, list, get and cancel builds,
-// and the SSE stream of the queues). DEPLOYMENT.md's "API" section and
+// /readyz) and the API under /api/v1 (submit, get and cancel builds, list
+// the queues, and the SSE stream of them). DEPLOYMENT.md's "API" section and
 // docs/openapi.yaml describe every route.
 package server
 
@@ -82,6 +82,11 @@ type Server struct {
 	auth authenticator
 	// streams counts the open event streams; closing ends them.
 	streams streams
+	// snaps shares the reads of the queues between the streams.
+	snaps *snapshots
+	// wallNow sets the event frames' write deadlines: the network's clock,
+	// never a test's Now.
+	wallNow func() time.Time
 }
 
 // New returns a server over opts.
@@ -95,11 +100,17 @@ func New(opts Options) *Server {
 	if opts.MaxStreams <= 0 {
 		opts.MaxStreams = DefaultMaxStreams
 	}
-	return &Server{
+	s := &Server{
 		opts:    opts,
 		auth:    authenticator{keyFile: opts.DispatchKeyFile, tokenFile: opts.APITokenFile, log: opts.Log},
 		streams: streams{max: opts.MaxStreams, closing: make(chan struct{})},
+		wallNow: time.Now,
 	}
+	// Bound at the read: a server for the probes alone has no Scheduler.
+	s.snaps = &snapshots{read: func(ctx context.Context) ([]queue.Queue, error) {
+		return s.opts.Scheduler.Snapshot(ctx)
+	}}
+	return s
 }
 
 func tick(d time.Duration) (<-chan time.Time, func()) {

@@ -27,6 +27,9 @@ func TestSubmitOfAKnownIDReturnsTheBuild(t *testing.T) {
 	// Another body under the same id: the build as it is, unchanged.
 	again := `{"id": "r1", "image": "web", "environment": "prod", "ref": "dev", "requestedBy": "other"}`
 	want(t, h.post(t, again), http.StatusOK, queuedTool("r1"))
+	// A known id does not excuse a bad field.
+	bad := `{"id": "r1", "image": "nope", "environment": "lab", "ref": "main", "requestedBy": "eric"}`
+	wantProblems(t, h.post(t, bad), []string{`image: "nope" is not in the catalogue`})
 }
 
 func TestSubmitProblems(t *testing.T) {
@@ -54,6 +57,8 @@ func TestSubmitProblems(t *testing.T) {
 		{"not JSON", `id=r1`, []string{"body: not a JSON object of strings id, image, environment, ref, requestedBy"}},
 		{"a number", `{"id": 1}`, []string{"body: not a JSON object of strings id, image, environment, ref, requestedBy"}},
 		{"trailing data", submitBody("r1") + `{}`, []string{"body: not a JSON object of strings id, image, environment, ref, requestedBy"}},
+		{"trailing brace", submitBody("r1") + `}`, []string{"body: not a JSON object of strings id, image, environment, ref, requestedBy"}},
+		{"trailing bracket", submitBody("r1") + " ]", []string{"body: not a JSON object of strings id, image, environment, ref, requestedBy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newAPI(t, nil)
@@ -173,6 +178,8 @@ func TestCancelErrors(t *testing.T) {
 		[]string{"X-Fonderie-Actor: over 100 characters"})
 	wantProblems(t, h.authed(t, http.MethodDelete, buildsPath+"/r2", ActorHeader, "eric\tx"),
 		[]string{"X-Fonderie-Actor: must be a single line, without control characters"})
+	wantProblems(t, h.authed(t, http.MethodDelete, buildsPath+"/r2", ActorHeader, "eric\xff"),
+		[]string{"X-Fonderie-Actor: not UTF-8"})
 	if b := h.build(t, "r2"); b.State != store.StateQueued {
 		t.Fatalf("r2 is %s after refused cancels, want queued", b.State)
 	}

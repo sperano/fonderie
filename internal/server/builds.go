@@ -83,11 +83,12 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, toBuildJSON(b))
 }
 
-// parseSubmit decodes body and lists every bad field.
+// parseSubmit decodes body and lists every bad field of it; a body that is
+// not one JSON object, alone, is the single problem "body: ...".
 func (s *Server) parseSubmit(body []byte) (submitRequest, []string) {
 	var req submitRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
-	if err := dec.Decode(&req); err != nil || dec.More() {
+	if err := dec.Decode(&req); err != nil || !atEOF(dec) {
 		return submitRequest{}, []string{"body: not a JSON object of strings id, image, environment, ref, requestedBy"}
 	}
 	var problems []string
@@ -102,6 +103,13 @@ func (s *Server) parseSubmit(body []byte) (submitRequest, []string) {
 		problems = append(problems, "requestedBy: "+msg)
 	}
 	return req, problems
+}
+
+// atEOF reports whether dec holds nothing but whitespace: More alone misses
+// a stray '}' or ']'.
+func atEOF(dec *json.Decoder) bool {
+	var rest json.RawMessage
+	return errors.Is(dec.Decode(&rest), io.EOF)
 }
 
 func (s *Server) catalogProblems(image, environment string) []string {
@@ -191,7 +199,7 @@ func (s *Server) queues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) snapshot(r *http.Request) (snapshotJSON, error) {
-	queues, err := s.opts.Scheduler.Snapshot(r.Context())
+	queues, err := s.snaps.get(r.Context())
 	if err != nil {
 		return snapshotJSON{}, err
 	}

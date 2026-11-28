@@ -46,7 +46,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	stream := frameWriter{w: w, rc: http.NewResponseController(w)}
+	stream := frameWriter{w: w, rc: http.NewResponseController(w), now: s.wallNow}
 	err = stream.snapshot(snap)
 	for err == nil {
 		select {
@@ -69,8 +69,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 
 // frameWriter writes whole SSE frames, each under its own write deadline.
 type frameWriter struct {
-	w  http.ResponseWriter
-	rc *http.ResponseController
+	w   http.ResponseWriter
+	rc  *http.ResponseController
+	now func() time.Time
 }
 
 func (f frameWriter) snapshot(snap snapshotJSON) error {
@@ -82,7 +83,7 @@ func (f frameWriter) snapshot(snap snapshotJSON) error {
 }
 
 func (f frameWriter) write(frame []byte) error {
-	err := f.rc.SetWriteDeadline(time.Now().Add(frameWriteTimeout))
+	err := f.rc.SetWriteDeadline(f.now().Add(frameWriteTimeout))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return err
 	}
