@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sperano/fonderie/internal/store"
 )
+
+// startCleanupTimeout bounds the store and Runner calls that record or
+// undo a Start once it returned.
+const startCleanupTimeout = 30 * time.Second
 
 // start creates the Task of b, a row claimKey marked running, without
 // holding the mutex. The row is claimed first, so a crash before the Task
@@ -15,11 +20,18 @@ import (
 // stopped when the row no longer waits for it: cancelled or ended while
 // the Task started, or the name could not be stored. A Start error puts a
 // row still waiting for its Task back to queued.
+//
+// What follows Start runs under its own context, detached from ctx's
+// cancellation and bounded by startCleanupTimeout: a shutdown that cancels
+// ctx while the Task starts must not leave the Task unrecorded and
+// unstopped, nor the key claimed by a start that failed.
 func (s *Scheduler) start(ctx context.Context, b store.Build) error {
 	name, startErr := s.runner.Start(ctx, b)
-	orphan, err := s.recordStart(ctx, b, name, startErr)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), startCleanupTimeout)
+	defer cancel()
+	orphan, err := s.recordStart(cleanup, b, name, startErr)
 	if orphan != "" {
-		if serr := s.runner.Stop(ctx, orphan); serr != nil {
+		if serr := s.runner.Stop(cleanup, orphan); serr != nil {
 			err = errors.Join(err, fmt.Errorf("stop %s: %w", orphan, serr))
 		}
 	}

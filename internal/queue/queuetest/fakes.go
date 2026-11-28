@@ -52,8 +52,13 @@ type Runner struct {
 // TaskName is the name the fake gives a build's Task.
 func TaskName(id string, attempt int) string { return fmt.Sprintf("image-build-%s-%d", id, attempt) }
 
-// Start records b and returns its Task name, or StartErr.
-func (r *Runner) Start(_ context.Context, b store.Build) (string, error) {
+// Start records b and returns its Task name, or StartErr. Like the API
+// server, it refuses a context already done; one done while OnStart runs
+// does not undo the Task.
+func (r *Runner) Start(ctx context.Context, b store.Build) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if r.OnStart != nil {
 		r.OnStart(b)
 	}
@@ -66,8 +71,12 @@ func (r *Runner) Start(_ context.Context, b store.Build) (string, error) {
 	return TaskName(b.ID, b.Attempt), nil
 }
 
-// Stop records taskName, or returns StopErr.
-func (r *Runner) Stop(_ context.Context, taskName string) error {
+// Stop records taskName, or returns StopErr. It refuses a context already
+// done.
+func (r *Runner) Stop(ctx context.Context, taskName string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r.OnStop != nil {
 		r.OnStop(taskName)
 	}

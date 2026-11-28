@@ -17,7 +17,8 @@ import (
 )
 
 // MemStore is the store in memory: the same validation, errors, order and
-// queue invariants as *store.Store.
+// queue invariants as *store.Store. Like the database, every call fails
+// with the context's error once it is done.
 type MemStore struct {
 	mu     sync.Mutex
 	builds map[string]store.Build
@@ -32,7 +33,10 @@ func NewMemStore(now func() time.Time) *MemStore {
 }
 
 // Insert stores a new build.
-func (m *MemStore) Insert(_ context.Context, b store.Build) error {
+func (m *MemStore) Insert(ctx context.Context, b store.Build) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -53,7 +57,10 @@ func (m *MemStore) Insert(_ context.Context, b store.Build) error {
 }
 
 // Update writes b's mutable columns.
-func (m *MemStore) Update(_ context.Context, b store.Build) error {
+func (m *MemStore) Update(ctx context.Context, b store.Build) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := b.Validate(); err != nil {
 		return err
 	}
@@ -97,7 +104,10 @@ func pendingHead(b store.Build) bool {
 }
 
 // FindRequest returns the row with id, else the oldest row that merged it.
-func (m *MemStore) FindRequest(_ context.Context, id string) (store.Build, error) {
+func (m *MemStore) FindRequest(ctx context.Context, id string) (store.Build, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Build{}, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if b, ok := m.builds[id]; ok {
@@ -117,7 +127,10 @@ func (m *MemStore) FindRequest(_ context.Context, id string) (store.Build, error
 }
 
 // ListActive returns the unfinished builds by created_at, then id.
-func (m *MemStore) ListActive(context.Context) ([]store.Build, error) {
+func (m *MemStore) ListActive(ctx context.Context) ([]store.Build, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []store.Build
@@ -131,7 +144,10 @@ func (m *MemStore) ListActive(context.Context) ([]store.Build, error) {
 }
 
 // ListRecentFinished returns each key's perKey latest finished builds.
-func (m *MemStore) ListRecentFinished(_ context.Context, perKey int) ([]store.Build, error) {
+func (m *MemStore) ListRecentFinished(ctx context.Context, perKey int) ([]store.Build, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var all []store.Build

@@ -152,3 +152,66 @@ func TestARowThatCannotBeReadAfterStartStopsItsTask(t *testing.T) {
 		})
 	}
 }
+
+// shutdownDuringStart returns a context that OnStart cancels after act,
+// as a shutdown does while a Task starts.
+func shutdownDuringStart(h *harness, act func()) context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	h.runner.OnStart = func(store.Build) {
+		act()
+		cancel()
+	}
+	return ctx
+}
+
+func TestAShutdownDuringStartStillRecordsTheTask(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, manual("m1", "tool", "lab"))
+		ctx := shutdownDuringStart(h, func() {})
+		if err := h.s.Tick(ctx, h.clock.Now()); err != nil {
+			t.Fatalf("Tick = %v, want nil", err)
+		}
+		got := h.get(t, "m1")
+		if got.State != store.StateRunning || got.TaskName != queuetest.TaskName("m1", 1) {
+			t.Fatalf("m1 = %s %q, want running %q", got.State, got.TaskName, queuetest.TaskName("m1", 1))
+		}
+		if len(h.runner.Stopped) != 0 {
+			t.Fatalf("stopped %v", h.runner.Stopped)
+		}
+	})
+}
+
+func TestAShutdownDuringStartStopsATaskCancelledMeanwhile(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, manual("m1", "tool", "lab"))
+		ctx := shutdownDuringStart(h, func() {
+			if _, err := h.s.Cancel(context.Background(), "m1"); err != nil {
+				t.Errorf("Cancel during Start: %v", err)
+			}
+		})
+		if err := h.s.Tick(ctx, h.clock.Now()); err != nil {
+			t.Fatalf("Tick = %v, want nil", err)
+		}
+		wantState(t, h.get(t, "m1"), store.StateCancelled, queue.ReasonCancelled)
+		if want := []string{queuetest.TaskName("m1", 1)}; !slices.Equal(h.runner.Stopped, want) {
+			t.Fatalf("stopped = %v, want %v", h.runner.Stopped, want)
+		}
+	})
+}
+
+func TestAShutdownDuringAFailedStartRequeuesTheRow(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, manual("m1", "tool", "lab"))
+		h.runner.StartErr = errors.New("boom")
+		ctx := shutdownDuringStart(h, func() {})
+		err := h.s.Tick(ctx, h.clock.Now())
+		if err == nil || err.Error() != "start m1: boom" {
+			t.Fatalf("Tick = %v, want the start error", err)
+		}
+		got := h.get(t, "m1")
+		wantState(t, got, store.StateQueued, "start failed: boom")
+		if got.StartedAt != nil {
+			t.Fatalf("started_at = %v, want none", got.StartedAt)
+		}
+	})
+}

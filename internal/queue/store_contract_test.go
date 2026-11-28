@@ -235,3 +235,24 @@ func TestStoreListRecentFinished(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreCallsFailOnADoneContext(t *testing.T) {
+	eachRawStore(t, func(t *testing.T, st queue.Store) {
+		b := row("r1", "app", store.StateQueued, 0)
+		mustInsert(t, st, b)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		calls := map[string]func() error{
+			"Insert":             func() error { return st.Insert(ctx, row("r2", "app", store.StateQueued, 1)) },
+			"Update":             func() error { return st.Update(ctx, b) },
+			"FindRequest":        func() error { _, err := st.FindRequest(ctx, "r1"); return err },
+			"ListActive":         func() error { _, err := st.ListActive(ctx); return err },
+			"ListRecentFinished": func() error { _, err := st.ListRecentFinished(ctx, 1); return err },
+		}
+		for name, call := range calls {
+			if err := call(); !errors.Is(err, context.Canceled) {
+				t.Errorf("%s = %v, want context.Canceled", name, err)
+			}
+		}
+	})
+}
