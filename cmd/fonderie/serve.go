@@ -100,7 +100,11 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	if d.listening != nil {
 		d.listening(ln.Addr())
 	}
-	if err := svc.run(ctx, server.New(s, svc.started.Load, log), ln); err != nil {
+	srv := server.New(server.Options{
+		DB: s, Started: svc.started.Load, Scheduler: svc.sched, Catalog: cat,
+		DispatchKeyFile: cfg.DispatchKeyFile, APITokenFile: cfg.APITokenFile, Log: log,
+	})
+	if err := svc.run(ctx, srv, ln); err != nil {
 		return err
 	}
 	log.Info("stopped")

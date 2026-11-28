@@ -1,0 +1,242 @@
+openapi: 3.1.0
+info:
+  title: fonderie
+  version: v1
+  description: >-
+    The image build queue: one FIFO queue per (image, environment), at most
+    one running build per key. Every API response is
+    `application/json; charset=utf-8` but the event stream's. DEPLOYMENT.md's
+    "API" section is the prose of this file.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: the content of FONDERIE_API_TOKEN_FILE, trimmed
+    signature:
+      type: apiKey
+      in: header
+      name: X-Kelos-Signature-256
+      description: >-
+        `sha256=` and the lowercase hex HMAC-SHA256 of the raw body under the
+        key in FONDERIE_DISPATCH_KEY_FILE (trimmed), as Hollingsworth's
+        dispatch_signature.py signs it
+  schemas:
+    Build:
+      type: object
+      required: [id, image, environment, kind, ref, state, requestedBy, source, attempt, createdAt]
+      properties:
+        id: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$'}
+        image: {type: string}
+        environment: {type: string}
+        kind: {type: string, enum: [manual, branch-head]}
+        ref: {type: string}
+        branch: {type: string}
+        sha: {type: string}
+        state: {$ref: '#/components/schemas/State'}
+        reason: {type: string}
+        requestedBy: {type: string}
+        source: {type: string, enum: [api, push, reconcile]}
+        attempt: {type: integer, minimum: 1}
+        taskName: {type: string}
+        createdAt: {type: string, format: date-time}
+        notBefore: {type: string, format: date-time}
+        firstSeenAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        cancelledBy: {type: string}
+        mergedIds: {type: array, items: {type: string}}
+        result: {type: object, description: the runner's result JSON}
+    State:
+      type: string
+      enum: [queued, waiting, running, succeeded, failed, superseded, deferred, cancelled]
+    Snapshot:
+      type: object
+      required: [generatedAt, queues]
+      properties:
+        generatedAt: {type: string, format: date-time}
+        queues:
+          type: array
+          description: every catalogued key, idle or not, by image then environment
+          items:
+            type: object
+            required: [image, environment, running, pending, finished]
+            properties:
+              image: {type: string}
+              environment: {type: string}
+              running:
+                oneOf: [{$ref: '#/components/schemas/Build'}, {type: 'null'}]
+              pending:
+                type: array
+                description: in start order
+                items: {$ref: '#/components/schemas/Build'}
+              finished:
+                type: array
+                description: the last 10, newest first
+                items: {$ref: '#/components/schemas/Build'}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Problems:
+      type: object
+      required: [problems]
+      properties:
+        problems:
+          type: array
+          description: one line per bad field, starting with its name
+          items: {type: string}
+  responses:
+    Build:
+      description: the build
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Build'}
+    Unauthorized:
+      description: no valid credential
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: no build has this id
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Problems:
+      description: the bad fields
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Problems'}
+    InternalError:
+      description: the cause is logged, not returned
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      description: a request id; also finds the branch-head build that merged it
+      schema: {type: string}
+paths:
+  /healthz:
+    get:
+      summary: liveness
+      responses:
+        '200': {description: '`ok`', content: {text/plain: {schema: {type: string}}}}
+  /readyz:
+    get:
+      summary: readiness
+      responses:
+        '200': {description: '`ok`', content: {text/plain: {schema: {type: string}}}}
+        '503': {description: '`starting` or `database unavailable`', content: {text/plain: {schema: {type: string}}}}
+  /api/v1/builds:
+    post:
+      summary: submit a manual build
+      security: [{signature: []}, {bearer: []}]
+      requestBody:
+        required: true
+        description: at most 16 KiB; other fields are ignored
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, image, environment, ref, requestedBy]
+              properties:
+                id: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$'}
+                image: {type: string, description: a catalogued image}
+                environment: {type: string, description: the image's environment}
+                ref: {type: string, maxLength: 200, description: one line}
+                requestedBy: {type: string, maxLength: 100, description: one line}
+      responses:
+        '201': {$ref: '#/components/responses/Build'}
+        '200':
+          description: the id is known (a reconnect); the build as it is
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Build'}
+        '400': {$ref: '#/components/responses/Problems'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403':
+          description: a signature that does not sign the body
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '413':
+          description: a body over 16 KiB
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/builds/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      summary: one build
+      security: [{bearer: []}]
+      responses:
+        '200': {$ref: '#/components/responses/Build'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      summary: cancel a queued, waiting or running build
+      security: [{bearer: []}]
+      parameters:
+        - name: X-Fonderie-Actor
+          in: header
+          required: false
+          description: who cancels (one line, at most 100 characters), recorded as cancelledBy
+          schema: {type: string, maxLength: 100}
+      responses:
+        '200': {$ref: '#/components/responses/Build'}
+        '400': {$ref: '#/components/responses/Problems'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: the build is finished
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, state]
+                properties:
+                  error: {type: string, const: not cancellable}
+                  state: {$ref: '#/components/schemas/State'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/queues:
+    get:
+      summary: every queue
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: the snapshot
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/events:
+    get:
+      summary: the queues as a server-sent event stream
+      description: >-
+        Every event is `event: snapshot` whose `data` is a Snapshot on one
+        line: one at connect, one after each change of the builds (changes
+        made while the client is slow fold into one event), and a
+        `: keepalive` comment every 15 s. The stream ends when the server
+        shuts down.
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: the stream
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503':
+          description: too many open streams, or shutting down
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}

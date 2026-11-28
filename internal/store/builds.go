@@ -27,6 +27,12 @@ var idPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?$`)
 // idRule describes idPattern in errors.
 const idRule = "must be 1 to %d of [a-z0-9-], starting and ending with a letter or digit"
 
+// IDRule says what a valid request id is, for the API's problems.
+var IDRule = fmt.Sprintf(idRule, MaxIDLength)
+
+// ValidID reports whether id is a valid request id (see IDRule).
+func ValidID(id string) bool { return idPattern.MatchString(id) }
+
 // Kind says how a build's ref is chosen.
 type Kind string
 
@@ -124,6 +130,8 @@ type Build struct {
 	// MergedIDs are the request ids coalesced into this row, oldest
 	// first; nil when none.
 	MergedIDs []string
+	// CancelledBy is who cancelled the build, when the cancel said.
+	CancelledBy string
 }
 
 // Validate checks the fields the schema constrains.
@@ -153,7 +161,8 @@ func (b Build) Validate() error {
 }
 
 const buildColumns = `id, image, environment, kind, ref, branch, sha, state, requested_by,
-	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason, first_seen_at, merged_ids`
+	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason, first_seen_at, merged_ids,
+	cancelled_by`
 
 // Insert stores a new build; ErrExists when its id is taken.
 func (s *Store) Insert(ctx context.Context, b Build) error {
@@ -167,10 +176,11 @@ func (s *Store) Insert(ctx context.Context, b Build) error {
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO builds (`+buildColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, coalesce($12, now()),
-			$13, $14, $15, $16, $17, $18, $19, $20)`,
+			$13, $14, $15, $16, $17, $18, $19, $20, $21)`,
 		b.ID, b.Image, b.Environment, b.Kind, b.Ref, null(b.Branch), null(b.SHA), b.State,
 		b.RequestedBy, b.Source, b.NotBefore, created, b.StartedAt, b.FinishedAt,
-		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason), b.FirstSeenAt, ids(b.MergedIDs))
+		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason), b.FirstSeenAt, ids(b.MergedIDs),
+		null(b.CancelledBy))
 	return uniqueErr(err, b.ID)
 }
 
@@ -220,15 +230,16 @@ func (s *Store) UpdateState(ctx context.Context, id string, state State, reason 
 
 func scanBuild(row pgx.CollectableRow) (Build, error) {
 	var b Build
-	var branch, sha, taskName, reason *string
+	var branch, sha, taskName, reason, cancelledBy *string
 	var result []byte
 	err := row.Scan(&b.ID, &b.Image, &b.Environment, &b.Kind, &b.Ref, &branch, &sha, &b.State,
 		&b.RequestedBy, &b.Source, &b.NotBefore, &b.CreatedAt, &b.StartedAt, &b.FinishedAt,
-		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs)
+		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs, &cancelledBy)
 	if len(b.MergedIDs) == 0 {
 		b.MergedIDs = nil
 	}
 	b.Branch, b.SHA, b.TaskName, b.Reason = deref(branch), deref(sha), deref(taskName), deref(reason)
+	b.CancelledBy = deref(cancelledBy)
 	if result != nil {
 		b.Result = json.RawMessage(result)
 	}

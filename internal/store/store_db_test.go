@@ -76,7 +76,7 @@ func TestInsertAndGetEveryField(t *testing.T) {
 		RequestedBy: "push", Source: store.SourcePush, NotBefore: at(1), CreatedAt: *at(0),
 		StartedAt: at(2), FinishedAt: at(3), TaskName: "image-build-puckdb-req-42", Attempt: 2,
 		Result: json.RawMessage(`{"status": "failed"}`), Reason: "build step failed",
-		FirstSeenAt: at(0), MergedIDs: []string{"req-43", "req-44"},
+		FirstSeenAt: at(0), MergedIDs: []string{"req-43", "req-44"}, CancelledBy: "eric",
 	}
 	if err := s.Insert(ctx, want); err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestInsertDefaults(t *testing.T) {
 	if got.Attempt != 1 || got.CreatedAt.IsZero() || got.Branch != "" || got.SHA != "" ||
 		got.NotBefore != nil || got.StartedAt != nil || got.FinishedAt != nil ||
 		got.TaskName != "" || got.Result != nil || got.Reason != "" ||
-		got.FirstSeenAt != nil || got.MergedIDs != nil {
+		got.FirstSeenAt != nil || got.MergedIDs != nil || got.CancelledBy != "" {
 		t.Fatalf("Get = %+v, want attempt 1, created_at set, the rest empty", got)
 	}
 }

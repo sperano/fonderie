@@ -140,12 +140,16 @@ type Scheduler struct {
 	clock   Clock
 	// cleanupTimeout is startCleanupTimeout; tests shorten it.
 	cleanupTimeout time.Duration
+	changes        changes
 }
 
-// New returns a scheduler over st.
+// New returns a scheduler over st. Its writes to st signal the
+// subscribers (Subscribe).
 func New(st Store, runner Runner, heads Heads, cat Catalog, clock Clock) *Scheduler {
-	return &Scheduler{store: st, runner: runner, heads: heads, catalog: cat, clock: clock,
+	s := &Scheduler{runner: runner, heads: heads, catalog: cat, clock: clock,
 		cleanupTimeout: startCleanupTimeout}
+	s.store = notifyingStore{Store: st, changed: s.changes.publish}
+	return s
 }
 
 // Get returns the build a request id names: its own row, or the row that

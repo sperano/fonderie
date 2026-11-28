@@ -84,3 +84,26 @@ func TestCancelOfABuildRetriedAndRestartedDuringStopStopsTheRetry(t *testing.T) 
 		}
 	})
 }
+
+func TestCancelByOfABuildRetriedDuringStopRecordsWhoOnTheRetry(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.runningHead(t, "p1", shaA)
+		h.runner.OnStop = func(task string) {
+			h.runner.OnStop = nil
+			err := h.s.Completed(context.Background(), "p1", queue.Result{Status: queue.StatusFailed, TaskName: task, Reason: "x"})
+			if err != nil {
+				t.Errorf("Completed during Stop: %v", err)
+			}
+		}
+		b, err := h.s.CancelBy(context.Background(), "p1", "eric")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Attempt != 2 || b.CancelledBy != "eric" {
+			t.Fatalf("cancelled attempt %d by %q, want the retry (2) by eric", b.Attempt, b.CancelledBy)
+		}
+		if got := h.get(t, "p1"); got.State != store.StateCancelled || got.CancelledBy != "eric" {
+			t.Fatalf("stored %s by %q, want cancelled by eric", got.State, got.CancelledBy)
+		}
+	})
+}

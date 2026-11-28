@@ -70,7 +70,7 @@ func TestServeRefusesABehindSchema(t *testing.T) {
 	dbURL := storetest.Database(t)
 	code, out := runWith([]string{"serve"}, serveEnv(dbURL))
 	_, errText := loggedError(t, out)
-	want := "database schema is behind: it is at version 0, this binary needs 2: run `fonderie migrate` first"
+	want := "database schema is behind: it is at version 0, this binary needs 3: run `fonderie migrate` first"
 	if code != exitFailure || errText != want {
 		t.Fatalf("serve = %d %q, want %d %q", code, errText, exitFailure, want)
 	}

@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +29,7 @@ import (
 	"github.com/sperano/fonderie/internal/config"
 	"github.com/sperano/fonderie/internal/kelos"
 	"github.com/sperano/fonderie/internal/queue"
+	"github.com/sperano/fonderie/internal/server"
 	"github.com/sperano/fonderie/internal/store"
 	"github.com/sperano/fonderie/internal/store/storetest"
 )
@@ -144,6 +150,54 @@ func readyz(t *testing.T, addr net.Addr) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+const (
+	apiToken    = "serve-test-token"
+	dispatchKey = "serve-test-key"
+)
+
+func writeSecret(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// assertAPIServes checks serve wired the API to its scheduler and to the
+// two credential files: a signed submit is queued behind q1, which reads
+// back running.
+func assertAPIServes(t *testing.T, addr net.Addr) {
+	t.Helper()
+	body := `{"id": "api1", "image": "gordon", "environment": "hollingsworth", "ref": "main", "requestedBy": "test"}`
+	mac := hmac.New(sha256.New, []byte(dispatchKey))
+	mac.Write([]byte(body))
+	post, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/api/v1/builds", strings.NewReader(body))
+	post.Header.Set(server.SignatureHeader, "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	if code, b := apiCall(t, post); code != http.StatusCreated || b.State != store.StateQueued {
+		t.Fatalf("signed submit = %d %+v, want 201 queued", code, b)
+	}
+	get, _ := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/v1/builds/q1", nil)
+	get.Header.Set("Authorization", "Bearer "+apiToken)
+	if code, b := apiCall(t, get); code != http.StatusOK || b.State != store.StateRunning {
+		t.Fatalf("GET q1 = %d %+v, want 200 running", code, b)
+	}
+}
+
+func apiCall(t *testing.T, req *http.Request) (int, struct{ State store.State }) {
+	t.Helper()
+	var b struct{ State store.State }
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&b); err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, b
+}
+
 func insertBuilds(t *testing.T, s *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -173,7 +227,11 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var stderr bytes.Buffer
 	exited := make(chan int, 1)
-	go func() { exited <- run(ctx, []string{"serve"}, serveEnv(dbURL).get, &stderr, d) }()
+	e := serveEnv(dbURL)
+	dir := t.TempDir()
+	e[config.EnvAPITokenFile] = writeSecret(t, dir, "token", apiToken)
+	e[config.EnvDispatchKeyFile] = writeSecret(t, dir, "key", dispatchKey)
+	go func() { exited <- run(ctx, []string{"serve"}, e.get, &stderr, d) }()
 	addr := <-listening
 	if code, body := readyz(t, addr); code != http.StatusServiceUnavailable || body != "starting\n" {
 		t.Fatalf("readyz before Recover = %d %q", code, body)
@@ -190,6 +248,7 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	if code, body := readyz(t, addr); code != http.StatusOK || body != "ok\n" {
 		t.Fatalf("readyz after Recover = %d %q", code, body)
 	}
+	assertAPIServes(t, addr)
 	cancel()
 	select {
 	case code := <-exited:

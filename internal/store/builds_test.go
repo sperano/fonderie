@@ -81,3 +81,18 @@ func TestOpenHidesTheURLOnAParseError(t *testing.T) {
 		t.Fatalf("err = %v, want \"database url invalid\"", err)
 	}
 }
+
+func TestValidID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"a": true, "20261128-120000-ab12": true, strings.Repeat("a", MaxIDLength): true,
+		"": false, strings.Repeat("a", MaxIDLength+1): false, "Req-1": false, "-a": false,
+		"a-": false, "a_b": false,
+	} {
+		if got := ValidID(id); got != want {
+			t.Errorf("ValidID(%q) = %v, want %v", id, got, want)
+		}
+	}
+	if want := "must be 1 to 30 of [a-z0-9-], starting and ending with a letter or digit"; IDRule != want {
+		t.Errorf("IDRule = %q, want %q", IDRule, want)
+	}
+}
