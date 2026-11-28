@@ -1,0 +1,361 @@
+{
+  "devbox": {
+    "branches": [
+      "main"
+    ],
+    "buildArgs": {
+      "VERSION": "{tag}"
+    },
+    "context": "docker/devbox",
+    "dockerfile": "docker/devbox/Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/devbox",
+    "onPush": {
+      "branches": [
+        "main"
+      ],
+      "filePatterns": {
+        "include": [
+          "docker/devbox/Dockerfile"
+        ]
+      }
+    },
+    "pins": [
+      {
+        "file": "helm/mvsce/values-hollingsworth.yaml",
+        "line": "tag: &devboxTag"
+      },
+      {
+        "file": "helm/hercules-tk4/values-hollingsworth.yaml",
+        "line": "tag: &devboxTag"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/hollingsworth"
+  },
+  "gordon": {
+    "branches": [
+      "main"
+    ],
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/gordon",
+    "onPush": {
+      "branches": [
+        "main"
+      ]
+    },
+    "pins": [
+      {
+        "file": "helm/gordon/values-hollingsworth.yaml",
+        "line": "tag:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/gordon"
+  },
+  "kelos-agent": {
+    "bake": {
+      "file": "docker/kelos-agent/docker-bake.hcl",
+      "targets": [
+        {
+          "image": "docker.io/ericsperano/kelos-claude-code",
+          "name": "claude-code"
+        },
+        {
+          "image": "docker.io/ericsperano/kelos-codex",
+          "name": "codex"
+        },
+        {
+          "image": "docker.io/ericsperano/kelos-opencode",
+          "name": "opencode"
+        }
+      ]
+    },
+    "branches": [
+      "main"
+    ],
+    "buildArgs": {
+      "KELOS_VERSION": "v{version}"
+    },
+    "context": "docker/kelos-agent",
+    "environment": "hollingsworth",
+    "onPush": {
+      "branches": [
+        "main"
+      ],
+      "filePatterns": {
+        "include": [
+          "docker/kelos-agent/**",
+          "helm/kelos/Chart.yaml"
+        ]
+      }
+    },
+    "pins": [
+      {
+        "file": "helm/kelos/values-hollingsworth.yaml",
+        "line": "image:",
+        "valuePrefix": "ericsperano/kelos-claude-code:"
+      },
+      {
+        "file": "helm/kelos/values-hollingsworth.yaml",
+        "line": "image:",
+        "valuePrefix": "ericsperano/kelos-codex:"
+      },
+      {
+        "file": "helm/kelos/values-hollingsworth.yaml",
+        "line": "image: &opencodeImage",
+        "valuePrefix": "ericsperano/kelos-opencode:"
+      },
+      {
+        "file": "helm/gordon/files/routing-config.json",
+        "line": "\"image\":",
+        "valuePrefix": "ericsperano/kelos-claude-code:"
+      },
+      {
+        "file": "helm/gordon/files/routing-config.json",
+        "line": "\"image\":",
+        "valuePrefix": "ericsperano/kelos-codex:"
+      },
+      {
+        "file": "helm/gordon/files/routing-config.json",
+        "line": "\"image\":",
+        "occurrence": 1,
+        "valuePrefix": "ericsperano/kelos-opencode:"
+      },
+      {
+        "file": "helm/gordon/files/routing-config.json",
+        "line": "\"image\":",
+        "occurrence": 2,
+        "valuePrefix": "ericsperano/kelos-opencode:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/hollingsworth",
+    "tagPrefix": "{version}-",
+    "version": {
+      "file": "helm/kelos/Chart.yaml",
+      "pattern": "^appVersion: *\"([^\"]+)\" *$"
+    }
+  },
+  "kelos-image-builder": {
+    "branches": [
+      "main"
+    ],
+    "context": "docker/kelos-image-builder",
+    "dockerfile": "docker/kelos-image-builder/Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/kelos-image-builder",
+    "onPush": {
+      "branches": [
+        "main"
+      ],
+      "filePatterns": {
+        "include": [
+          "docker/kelos-image-builder/**"
+        ]
+      }
+    },
+    "ownerMerged": true,
+    "pins": [
+      {
+        "file": "helm/kelos/values-hollingsworth.yaml",
+        "line": "image:",
+        "valuePrefix": "ericsperano/kelos-image-builder:"
+      },
+      {
+        "file": "helm/gordon/files/routing-config.json",
+        "line": "\"image\":",
+        "valuePrefix": "ericsperano/kelos-image-builder:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/hollingsworth"
+  },
+  "lucarne": {
+    "branches": [
+      "main"
+    ],
+    "buildArgs": {
+      "VERSION": "{tag}"
+    },
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/lucarne",
+    "onPush": {
+      "branches": [
+        "main"
+      ]
+    },
+    "pins": [
+      {
+        "file": "helm/lucarne/values-hollingsworth.yaml",
+        "line": "tag:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/lucarne"
+  },
+  "maurice-web": {
+    "branches": [
+      "main"
+    ],
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/maurice-web",
+    "onPush": {
+      "branches": [
+        "main"
+      ]
+    },
+    "pins": [
+      {
+        "file": "helm/puckdb/values-hollingsworth.yaml",
+        "line": "tag: &mauriceWebTag"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/maurice-web"
+  },
+  "portal-docs": {
+    "branches": [
+      "main"
+    ],
+    "buildArgs": {
+      "BUILD_REVISION": "{sha}"
+    },
+    "context": "portal-docs",
+    "dockerfile": "portal-docs/Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/portal-docs",
+    "onPush": {
+      "branches": [
+        "main"
+      ],
+      "filePatterns": {
+        "include": [
+          "portal-docs/**"
+        ]
+      }
+    },
+    "pins": [
+      {
+        "file": "helm/portal-docs/values-hollingsworth.yaml",
+        "line": "tag:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/hollingsworth"
+  },
+  "puckdb": {
+    "branches": [
+      "main"
+    ],
+    "buildArgs": {
+      "VERSION": "{tag}"
+    },
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/puckdb",
+    "onPush": {
+      "branches": [
+        "main"
+      ],
+      "coalesce": true
+    },
+    "pins": [
+      {
+        "file": "helm/puckdb/values-hollingsworth.yaml",
+        "line": "tag: &apiTag"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/puckdb"
+  },
+  "sillage": {
+    "branches": [
+      "main"
+    ],
+    "buildArgs": {
+      "VERSION": "{tag}"
+    },
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/sillage",
+    "onPush": {
+      "branches": [
+        "main"
+      ]
+    },
+    "pins": [
+      {
+        "file": "helm/sillage/values-hollingsworth.yaml",
+        "line": "tag:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/sillage"
+  },
+  "vigie": {
+    "branches": [
+      "main"
+    ],
+    "context": ".",
+    "dockerfile": "Dockerfile",
+    "environment": "hollingsworth",
+    "image": "docker.io/ericsperano/vigie",
+    "onPush": {
+      "branches": [
+        "main"
+      ],
+      "coalesce": true,
+      "requiredChecks": [
+        "check",
+        "web"
+      ]
+    },
+    "pins": [
+      {
+        "file": "helm/vigie/values-hollingsworth.yaml",
+        "line": "tag:"
+      }
+    ],
+    "platforms": [
+      "linux/amd64",
+      "linux/arm64"
+    ],
+    "repository": "sperano/vigie"
+  }
+}

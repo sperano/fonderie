@@ -1,0 +1,73 @@
+# AGENTS.md
+
+## Repository purpose
+
+fonderie is the homelab's image build queue service: one Go binary that
+keeps one FIFO queue per `(image, environment)` in Postgres, runs at most
+one build per key at a time as a Kelos Task, and exposes the queues with a
+way to cancel. The design is the wiki plan
+`hollingsworth/plans/image-build-queue-service.md`; read it before changing
+behaviour. `DEPLOYMENT.md` is the contract Hollingsworth's chart implements:
+change it in the same PR as any environment variable, port, subcommand or
+database change.
+
+## Layout
+
+| Path | |
+|---|---|
+| `cmd/fonderie` | `main`: the `serve` and `migrate` subcommands |
+| `internal/config` | configuration from `FONDERIE_*` environment variables |
+| `internal/catalog` | the image catalogue (`helm/kelos` `catalog.json`), typed and validated; `testdata/catalog.json` is a real rendered one |
+| `internal/store` | Postgres store (pgx), embedded migrations in `migrations/NNNN_<name>.sql` |
+| `internal/store/storetest` | per-test databases on `FONDERIE_TEST_DATABASE_URL` |
+| `internal/server` | HTTP server: `/healthz`, `/readyz`, graceful shutdown |
+
+## Development workflow
+
+- Use the Go version declared in `go.mod`.
+- Before committing, run what CI (`.github/workflows/check.yml`) runs:
+
+  ```sh
+  gofmt -l .            # prints nothing
+  go vet ./...
+  staticcheck ./...
+  scripts/test-postgres.sh -race ./...   # go test -race ./... with a database
+  ```
+
+  `scripts/test-postgres.sh` needs `initdb` and `pg_ctl` on `PATH` (or
+  `PG_BIN`); it starts a throwaway server and removes it on exit. Plain
+  `go test ./...` skips the database tests, naming
+  `FONDERIE_TEST_DATABASE_URL`.
+- Tests live beside their package in sibling `_test.go` files. Every changed
+  behaviour, branch, error path, default and message gets a test asserting
+  the exact value or error kind. No sleeps, real network services or wall
+  clock in assertions: inject a clock and use fakes for what is not under
+  test.
+- The image: `docker buildx build --platform linux/amd64,linux/arm64 .`.
+
+## Design constraints
+
+- The service is the scheduler, the runner (`image_build.py` in
+  Hollingsworth) stays the builder: fonderie never holds the registry token,
+  the pin PR token, nor chooses what a build runs; it fills only the request
+  fields (image, environment, ref, request id) into the Task template it is
+  given.
+- Hollingsworth's catalogue is the source of truth for images; a request
+  for an image or environment it lacks is refused (`catalog.Lookup`).
+- Configuration is environment variables only; secrets are files named by
+  `*_FILE` variables. Never log a secret, a token or the database URL.
+- `serve` never migrates; it refuses to start on a schema behind the binary.
+
+## Database changes
+
+- Add a new numbered migration in `internal/store/migrations`; never rewrite
+  an applied one. Keep migrations additive, safe with the previous release's
+  pod still running during a rollout.
+- Cover store queries and migrations with the Postgres-backed tests.
+
+## Scope boundaries
+
+- Deployment manifests live in Hollingsworth (`helm/fonderie`); this
+  repository builds the image only.
+- Tests never contact live GitHub, Kubernetes or Postgres services; the
+  database tests use the disposable server.
