@@ -326,3 +326,48 @@ func TestCancelledMintIsNotBackedOff(t *testing.T) {
 		t.Errorf("next token = %q err=%v, want ghs_2 minted at once", got, err)
 	}
 }
+
+// doneWatchCtx is a context that closes waiting the first time its Done
+// is called: a Token waiter calls it only once it waits for a mint.
+type doneWatchCtx struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *doneWatchCtx) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+func TestTokenWaiterGetsTheFailedMintsError(t *testing.T) {
+	const want502 = "github app: POST " + testMintPath + ": 502 Bad Gateway"
+	m, s, release := blockedMinter(t)
+	s.status = http.StatusBadGateway
+	first := make(chan error)
+	go func() {
+		_, err := m.Token(context.Background())
+		first <- err
+	}()
+	<-s.arrived
+	ctx := &doneWatchCtx{Context: context.Background(), waiting: make(chan struct{})}
+	waiter := make(chan error)
+	go func() {
+		token, err := m.Token(ctx)
+		if token != "" {
+			err = fmt.Errorf("token %q, %w", token, err)
+		}
+		waiter <- err
+	}()
+	<-ctx.waiting
+	release()
+	if err := <-first; errText(err) != want502 {
+		t.Fatalf("minting caller err = %v, want the 502", err)
+	}
+	if err := <-waiter; errText(err) != want502 {
+		t.Fatalf("waiter err = %v, want the 502 of the mint it waited for", err)
+	}
+	if n := len(s.sent()); n != 1 {
+		t.Errorf("minted %d times, want 1: the waiter must not mint again within the backoff", n)
+	}
+}

@@ -80,6 +80,19 @@ func TestSubmitNewHeadSkipsAKnownHead(t *testing.T) {
 	}
 }
 
+func TestSubmitNewHeadQueuesPastARunningRowAtAnotherSHA(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		running := headRow("run", "main", store.StateRunning)
+		running.SHA, running.Ref = shaB, shaB
+		h.insert(t, running)
+		b, outcome, err := h.s.SubmitNewHead(context.Background(), reconcileReq("r1", shaA))
+		if err != nil || outcome != queue.OutcomeCreated || b.ID != "r1" {
+			t.Fatalf("SubmitNewHead = %s, %v, %v; want r1 created: only a pending row "+
+				"of the branch at another sha holds the head back", b.ID, outcome, err)
+		}
+	})
+}
+
 func TestSubmitNewHeadIgnoresOtherKeysAndOlderBuilds(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
 		other := headRow("other", "main", store.StateQueued)
