@@ -1,23 +1,19 @@
 package server
 
 import (
-	"bytes"
-	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
+
+	"github.com/sperano/fonderie/internal/signature"
 )
 
 const (
 	// SignatureHeader carries the HMAC-SHA256 of the body under the
 	// dispatch key, as Hollingsworth's dispatch_signature.py signs it.
 	SignatureHeader = "X-Kelos-Signature-256"
-	// signaturePrefix starts the header value, before the hex digest.
-	signaturePrefix = "sha256="
 	// bearerScheme is the Authorization scheme of the API token.
 	bearerScheme = "Bearer"
 )
@@ -34,15 +30,12 @@ type authenticator struct {
 // secret is the content of path with surrounding whitespace removed; nil
 // when path is empty, unreadable (logged, never the content) or blank.
 func (a authenticator) secret(path string) []byte {
-	if path == "" {
-		return nil
-	}
-	data, err := os.ReadFile(path)
+	key, err := signature.ReadKey(path)
 	if err != nil {
 		a.log.Error("reading a secret file failed", "file", path, "err", err)
 		return nil
 	}
-	return bytes.TrimSpace(data)
+	return key
 }
 
 // bearerOK reports whether r carries the API token.
@@ -69,18 +62,7 @@ func (a authenticator) signatureRefusal(r *http.Request, body []byte) int {
 	if received == "" {
 		return http.StatusUnauthorized
 	}
-	key := a.secret(a.keyFile)
-	digest, ok := strings.CutPrefix(received, signaturePrefix)
-	if len(key) == 0 || !ok {
-		return http.StatusForbidden
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write(body)
-	expected := hex.EncodeToString(mac.Sum(nil))
-	if !hmac.Equal([]byte(digest), []byte(expected)) {
-		return http.StatusForbidden
-	}
-	return 0
+	return signature.Refusal(received, a.secret(a.keyFile), body)
 }
 
 // unauthorized answers 401 for a missing or wrong credential.

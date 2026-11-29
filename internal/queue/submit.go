@@ -51,6 +51,11 @@ const (
 func (s *Scheduler) Submit(ctx context.Context, r Request) (store.Build, Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.submit(ctx, r)
+}
+
+// submit is Submit under the mutex.
+func (s *Scheduler) submit(ctx context.Context, r Request) (store.Build, Outcome, error) {
 	existing, err := s.store.FindRequest(ctx, r.ID)
 	switch {
 	case err == nil:

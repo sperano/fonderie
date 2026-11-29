@@ -3,6 +3,7 @@ module github.com/sperano/fonderie
 go 1.27
 
 require (
+	github.com/bmatcuk/doublestar/v4 v4.7.1
 	github.com/jackc/pgx/v5 v5.13.0
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3

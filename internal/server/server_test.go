@@ -178,3 +178,26 @@ func TestReadyzBeforeTheSchedulerStarted(t *testing.T) {
 		t.Fatal("readyz pinged the database before the scheduler started")
 	}
 }
+
+func TestWebhookRouteServesTheWebhook(t *testing.T) {
+	var got string
+	hook := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Method + " " + r.URL.Path
+		w.WriteHeader(http.StatusAccepted)
+	})
+	h := New(Options{DB: &fakeDB{}, Started: started, Log: discard(), Webhook: hook}).Handler()
+	rec := get(t, h, http.MethodPost, "/webhook/github")
+	if rec.Code != http.StatusAccepted || got != "POST /webhook/github" {
+		t.Fatalf("POST /webhook/github = %d, webhook saw %q; want 202 from the webhook", rec.Code, got)
+	}
+	if rec := get(t, h, http.MethodGet, "/webhook/github"); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /webhook/github = %d, want 405", rec.Code)
+	}
+}
+
+func TestWebhookRouteWithoutAWebhookIs404(t *testing.T) {
+	rec := get(t, New(Options{DB: &fakeDB{}, Started: started, Log: discard()}).Handler(), http.MethodPost, "/webhook/github")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /webhook/github = %d, want 404", rec.Code)
+	}
+}

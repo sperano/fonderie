@@ -249,11 +249,62 @@ func TestStoreCallsFailOnADoneContext(t *testing.T) {
 			"FindRequest":        func() error { _, err := st.FindRequest(ctx, "r1"); return err },
 			"ListActive":         func() error { _, err := st.ListActive(ctx); return err },
 			"ListRecentFinished": func() error { _, err := st.ListRecentFinished(ctx, 1); return err },
+			"LastBuilt":          func() error { _, err := st.LastBuilt(ctx, "app", "prod"); return err },
+			"FindCancelled":      func() error { _, err := st.FindCancelled(ctx, "app", "prod", shaA); return err },
 		}
 		for name, call := range calls {
 			if err := call(); !errors.Is(err, context.Canceled) {
 				t.Errorf("%s = %v, want context.Canceled", name, err)
 			}
+		}
+	})
+}
+
+func TestStoreLastBuilt(t *testing.T) {
+	eachRawStore(t, func(t *testing.T, st queue.Store) {
+		finished := func(id, image string, state store.State, sec int) store.Build {
+			b := row(id, image, state, 0)
+			at := t0.Add(time.Duration(sec) * time.Second)
+			b.FinishedAt = &at
+			return b
+		}
+		mustInsert(t, st, finished("s1", "app", store.StateSucceeded, 1),
+			finished("p2", "app", store.StateSuperseded, 2), finished("p-2", "app", store.StateSuperseded, 2),
+			finished("f3", "app", store.StateFailed, 3), finished("d4", "app", store.StateDeferred, 4),
+			finished("c5", "app", store.StateCancelled, 5), row("r6", "app", store.StateRunning, 6),
+			finished("t9", "tool", store.StateSucceeded, 9))
+		got, err := st.LastBuilt(context.Background(), "app", "prod")
+		if err != nil || got.ID != "p2" {
+			t.Fatalf("LastBuilt = %s, %v; want p2 (newest built, then id descending)", got.ID, err)
+		}
+		_, err = st.LastBuilt(context.Background(), "app", "lab")
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("LastBuilt of an unbuilt key: %v, want ErrNotFound", err)
+		}
+	})
+}
+
+func TestStoreFindCancelled(t *testing.T) {
+	eachRawStore(t, func(t *testing.T, st queue.Store) {
+		cancelled := func(id, sha string, state store.State, sec int) store.Build {
+			b := headRow(id, "main", state)
+			b.SHA, b.Ref = sha, sha
+			at := t0.Add(time.Duration(sec) * time.Second)
+			b.FinishedAt = &at
+			return b
+		}
+		lab := cancelled("lab", shaA, store.StateCancelled, 9)
+		lab.Environment = "lab"
+		mustInsert(t, st, cancelled("c1", shaA, store.StateCancelled, 1),
+			cancelled("c2", shaA, store.StateCancelled, 2), cancelled("c-2", shaA, store.StateCancelled, 2),
+			cancelled("f3", shaA, store.StateFailed, 3), cancelled("cb", shaB, store.StateCancelled, 4), lab)
+		got, err := st.FindCancelled(context.Background(), "app", "prod", shaA)
+		if err != nil || got.ID != "c2" {
+			t.Fatalf("FindCancelled = %s, %v; want c2 (newest cancelled of A, then id descending)", got.ID, err)
+		}
+		_, err = st.FindCancelled(context.Background(), "app", "prod", shaC)
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("FindCancelled of an uncancelled sha: %v, want ErrNotFound", err)
 		}
 	})
 }

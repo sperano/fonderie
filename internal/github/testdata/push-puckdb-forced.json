@@ -1,0 +1,65 @@
+{
+  "ref": "refs/heads/main",
+  "before": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "after": "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "created": false,
+  "deleted": false,
+  "forced": true,
+  "base_ref": null,
+  "compare": "https://github.com/sperano/puckdb/compare/x...y",
+  "commits": [
+    {
+      "id": "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "tree_id": "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "distinct": true,
+      "message": "change",
+      "timestamp": "2026-11-28T12:00:00-05:00",
+      "author": {
+        "name": "Eric",
+        "email": "eric@example.com",
+        "username": "sperano"
+      },
+      "added": [],
+      "removed": [],
+      "modified": [
+        "internal/y.go"
+      ]
+    }
+  ],
+  "head_commit": {
+    "id": "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+    "tree_id": "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+    "distinct": true,
+    "message": "change",
+    "timestamp": "2026-11-28T12:00:00-05:00",
+    "author": {
+      "name": "Eric",
+      "email": "eric@example.com",
+      "username": "sperano"
+    },
+    "added": [],
+    "removed": [],
+    "modified": [
+      "internal/y.go"
+    ]
+  },
+  "repository": {
+    "id": 1,
+    "name": "puckdb",
+    "full_name": "sperano/puckdb",
+    "private": false,
+    "owner": {
+      "name": "sperano",
+      "login": "sperano"
+    },
+    "default_branch": "main"
+  },
+  "pusher": {
+    "name": "sperano",
+    "email": "eric@example.com"
+  },
+  "sender": {
+    "login": "sperano",
+    "id": 1
+  }
+}

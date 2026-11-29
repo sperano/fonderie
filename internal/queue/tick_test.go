@@ -73,13 +73,19 @@ func TestTickGatesABranchHeadOnItsChecks(t *testing.T) {
 		runs   []queue.CheckRun
 		reason string
 	}{
-		{"none", nil, "checks not passed: test missing, lint missing"},
+		{"none", nil, "missing required checks: lint, test"},
 		{"running", []queue.CheckRun{{Name: "test", Status: "in_progress"}, {Name: "lint", Status: "queued"}},
-			"checks not passed: test in_progress, lint queued"},
+			"unfinished required checks: lint, test"},
 		{"failed", []queue.CheckRun{{Name: "test", Status: "completed", Conclusion: "failure"},
-			{Name: "lint", Status: "completed", Conclusion: "success"}}, "checks not passed: test failure"},
+			{Name: "lint", Status: "completed", Conclusion: "success"}}, "failed required checks: test"},
 		{"cancelled and missing", []queue.CheckRun{{Name: "lint", Status: "completed", Conclusion: "cancelled"}},
-			"checks not passed: test missing, lint cancelled"},
+			"missing required checks: test"},
+		{"missing before unfinished", []queue.CheckRun{{Name: "test", Status: "in_progress"}},
+			"missing required checks: lint"},
+		{"unfinished before failed", []queue.CheckRun{{Name: "test", Status: "in_progress"},
+			{Name: "lint", Status: "completed", Conclusion: "failure"}}, "unfinished required checks: test"},
+		{"failed, sorted", []queue.CheckRun{{Name: "test", Status: "completed", Conclusion: "failure"},
+			{Name: "lint", Status: "completed", Conclusion: "timed_out"}}, "failed required checks: lint, test"},
 		{"neutral and skipped pass", []queue.CheckRun{{Name: "test", Status: "completed", Conclusion: "neutral"},
 			{Name: "lint", Status: "completed", Conclusion: "skipped"}, {Name: "other", Status: "in_progress"}}, ""},
 	}
@@ -111,7 +117,7 @@ func TestAWaitingRowIsCheckedAgainOnTheNextTick(t *testing.T) {
 		h.clock.Advance(quiet)
 		h.tick(t)
 		h.tick(t)
-		wantState(t, h.get(t, "p1"), store.StateWaiting, "checks not passed: test failure")
+		wantState(t, h.get(t, "p1"), store.StateWaiting, "failed required checks: test")
 		if h.heads.Calls != 2 {
 			t.Fatalf("checks read %d times, want once per tick", h.heads.Calls)
 		}
@@ -127,7 +133,7 @@ func TestAWaitingRowDoesNotHoldBackTheRowsBehindIt(t *testing.T) {
 		h.clock.Advance(quiet)
 		h.submit(t, manual("m1", "app", "prod"))
 		h.tick(t)
-		wantState(t, h.get(t, "p1"), store.StateWaiting, "checks not passed: test missing, lint missing")
+		wantState(t, h.get(t, "p1"), store.StateWaiting, "missing required checks: lint, test")
 		wantState(t, h.get(t, "m1"), store.StateRunning, "")
 	})
 }

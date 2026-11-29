@@ -39,6 +39,12 @@ type Store interface {
 	// ListRecentFinished returns each key's perKey latest finished builds,
 	// by key then newest first.
 	ListRecentFinished(ctx context.Context, perKey int) ([]store.Build, error)
+	// LastBuilt returns the key's latest finished build in
+	// store.BuiltStates; store.ErrNotFound without one.
+	LastBuilt(ctx context.Context, image, environment string) (store.Build, error)
+	// FindCancelled returns the key's latest cancelled build of sha;
+	// store.ErrNotFound without one.
+	FindCancelled(ctx context.Context, image, environment, sha string) (store.Build, error)
 }
 
 // Runner starts and stops the Kelos Task of a build.

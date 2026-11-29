@@ -226,7 +226,7 @@ func TestANewHeadPutsAWaitingRowBackInTheQueue(t *testing.T) {
 		h.submit(t, push("p1", "main", shaA))
 		h.clock.Advance(quiet)
 		h.tick(t)
-		wantState(t, h.get(t, "p1"), store.StateWaiting, "checks not passed: test missing, lint missing")
+		wantState(t, h.get(t, "p1"), store.StateWaiting, "missing required checks: lint, test")
 		h.submit(t, push("p2", "main", shaB))
 		got := h.get(t, "p1")
 		wantState(t, got, store.StateQueued, "")

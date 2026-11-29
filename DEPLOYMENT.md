@@ -36,7 +36,8 @@ At start `serve` watches the Tasks it owns and, once the watch holds them,
 lists them and reconciles the `running` builds with them (a build whose
 Task is gone is failed, `task lost`), retrying every
 `FONDERIE_TICK_INTERVAL` while the Kubernetes API or the database refuses;
-only then does `/readyz` answer 200. It then ticks.
+only then does `/readyz` answer 200. It then ticks, and runs the branch-head
+reconcile (below) once at once and every `FONDERIE_RECONCILE_INTERVAL`.
 
 ## Ports and probes
 
@@ -45,7 +46,8 @@ only then does `/readyz` answer 200. It then ticks.
 | `8080` (`FONDERIE_LISTEN`) | `GET /healthz` | 200 `ok` while the process runs: the liveness probe |
 | | `GET /readyz` | 503 `starting` until the running builds are reconciled with the Tasks (above); then 200 `ok` when the database answers `SELECT 1` within 2 s, else 503 `database unavailable` (the cause is logged, not returned): the readiness probe |
 
-The API (`/api/v1/...`, below) is served on the same port.
+The API (`/api/v1/...`) and the GitHub webhook (`POST /webhook/github`),
+both below, are served on the same port.
 
 ## Environment
 
@@ -54,8 +56,9 @@ as unset. A secret is always a file (a mounted Secret) named by a `*_FILE`
 variable, never a value. `serve` checks every variable at start and exits
 1 listing every problem, each naming its variable; a file a variable names
 must exist and be a non-empty regular file. The catalogue and the Task
-template are then read and validated; the key and token files are read
-per request (below), the other files are not read yet.
+template are then read and validated, and so is the App's private key;
+the dispatch key, API token and webhook secret files are read per request
+(below).
 
 | Variable | Default | |
 |---|---|---|
@@ -66,11 +69,11 @@ per request (below), the other files are not read yet.
 | `FONDERIE_KELOS_NAMESPACE` | `kelos-agents` | namespace of the build Tasks |
 | `FONDERIE_TICK_INTERVAL` | `10s` | period of the scheduler's tick: start the due builds, fail the Tasks past their deadline (a Go duration, positive) |
 | `FONDERIE_DISPATCH_KEY_FILE` | unset | the `image-build` dispatch key (`X-Kelos-Signature-256` of `POST /api/v1/builds`); unset, no signature is accepted |
-| `FONDERIE_WEBHOOK_SECRET_FILE` | unset | the GitHub repository webhook secret (`X-Hub-Signature-256` of mirrored `push` deliveries) |
+| `FONDERIE_WEBHOOK_SECRET_FILE` | unset | the GitHub repository webhook secret (`X-Hub-Signature-256` of the `push` deliveries the Kelos webhook proxy mirrors to `POST /webhook/github`); unset, every delivery is refused (403 with a signature, 401 without one) |
 | `FONDERIE_API_TOKEN_FILE` | unset | bearer token of the API (held by vigie); unset, no bearer is accepted |
 | `FONDERIE_GITHUB_APP_ID` | unset | the GitHub App's id (a positive integer) |
 | `FONDERIE_GITHUB_APP_INSTALLATION_ID` | unset | its installation id (a positive integer) |
-| `FONDERIE_GITHUB_APP_PRIVATE_KEY_FILE` | unset | its private key (PEM). The three App variables are set together or not at all |
+| `FONDERIE_GITHUB_APP_PRIVATE_KEY_FILE` | unset | its private key (PEM: PKCS#1 `RSA PRIVATE KEY`, as GitHub generates it, or PKCS#8 `PRIVATE KEY`), read once at start. The three App variables are set together or not at all; without them no check run or branch head is read (below) |
 | `FONDERIE_RECONCILE_INTERVAL` | `15m` | period of the branch-head reconcile ticker (a Go duration, positive) |
 | `FONDERIE_BUILDKIT_SERVERS` | unset | builder probes: JSON object of platform (`linux/amd64`, `linux/arm64`) to `tcp://host:port`, the addresses the runner gets as `IMAGE_BUILD_BUILDKIT_SERVERS` |
 | `FONDERIE_BUILDKIT_CERT_DIR` | unset | directory holding the publish pool client certificate: `ca.crt`, `tls.crt`, `tls.key` (each non-empty) |
@@ -80,17 +83,85 @@ per request (below), the other files are not read yet.
 together (probes on) or both left unset (probes off); one without the other
 is a start-up error naming the missing one.
 
-This release uses `FONDERIE_DATABASE_URL`, `FONDERIE_LISTEN`,
-`FONDERIE_CATALOG_FILE`, `FONDERIE_TASK_TEMPLATE_FILE`,
-`FONDERIE_KELOS_NAMESPACE`, `FONDERIE_TICK_INTERVAL`,
-`FONDERIE_DISPATCH_KEY_FILE` and `FONDERIE_API_TOKEN_FILE`; the others are
-already parsed and validated so the chart can be written against this
-contract. The key and the token files are read again at every request,
-their content trimmed of surrounding whitespace, so a rotated Secret
-applies without a restart; a file that becomes unreadable is logged and
-matches nothing. Until the GitHub client comes, a build gated on required checks
-waits (`GitHub check runs are not read by this release`). `migrate` reads `FONDERIE_DATABASE_URL` only, so its Job
-needs no other mount.
+This release uses every variable above but the three `FONDERIE_BUILDKIT_*`
+/ `FONDERIE_BUILDER_PROBE_INTERVAL` ones, which are already parsed and
+validated so the chart can be written against this contract. The key,
+token and webhook secret files are read again at every request, their
+content trimmed of surrounding whitespace, so a rotated Secret applies
+without a restart; a file that becomes unreadable is logged and matches
+nothing. `migrate` reads `FONDERIE_DATABASE_URL` only, so its Job needs no
+other mount.
+
+## GitHub
+
+fonderie reads GitHub's REST API (`https://api.github.com`) with the App's
+installation tokens: it signs an RS256 JWT with the App key and mints a
+token with `POST /app/installations/{id}/access_tokens`, asking
+`{"contents": "read", "checks": "read", "metadata": "read"}`, refusing an
+answer that grants any other permission or level, and mints again 5 min
+before the token expires; after a failed mint, every read fails with its
+error for 30 s before the next mint. A token or a key is never logged. It reads:
+
+- the check runs of a branch-head build's SHA when its image has
+  `onPush.requiredChecks` (`GET /repos/{r}/commits/{sha}/check-runs?per_page=100`,
+  the latest run of each name by id, as Hollingsworth's
+  `image_build_dispatch.latest_check_runs`): the build waits, with the
+  reason `missing required checks: ...`, `unfinished required checks:
+  ...` or `failed required checks: ...` (the first that applies, as
+  `checks_problem`; `success`, `neutral` and `skipped` pass), until they
+  pass;
+- the head of every `onPush` branch of every image with `onPush.coalesce`
+  (`GET /repos/{r}/branches/{b}`, `commit.sha`), for the reconcile.
+
+Without an App, a build gated on required checks waits (`reading checks:
+no GitHub App is configured: check runs are not read`) and the reconcile
+is off (logged at start). Network: fonderie needs public HTTPS egress to
+`api.github.com` only (GitHub's deliveries come in through the webhook
+proxy).
+
+**Reconcile.** Once the running builds are recovered, then every
+`FONDERIE_RECONCILE_INTERVAL`, fonderie reads each such branch head and
+queues it as a `branch-head` build (id `reconcile-<first 12 of the
+SHA>-<6 hex>`, `source: reconcile`, `requestedBy: fonderie:reconcile`)
+unless its key already has a queued, waiting or running build of that SHA,
+a queued or waiting `branch-head` build of that branch (whatever its SHA:
+the head was read before, and merging it could undo a newer push; the
+next round queues the head once that build is done), its latest
+`succeeded` (or already pinned) or `superseded` build is of that SHA, or
+a `cancelled` build of that SHA (a cancel holds until the branch moves).
+`onPush.filePatterns` are not applied: every new head is built (no
+coalescing image of the catalogue has patterns). This replaces
+`helm/kelos`' `image-build-<image>-reconcile` spawners. A failure is
+logged and retried at the next round.
+
+**Push webhook.** `POST /webhook/github`, verified with
+`X-Hub-Signature-256: sha256=<lowercase hex HMAC-SHA256 of the raw body>`
+under `FONDERIE_WEBHOOK_SECRET_FILE` (401 without the header; 403 for a
+wrong one, or with no secret configured), body at most 1 MiB (413). Only
+`X-GitHub-Event: push` is processed; any other event answers 202
+`{"ignored": "<event>"}`. A push builds every catalogued image whose
+`repository` is the payload's `repository.full_name`, whose
+`onPush.branches` holds the pushed `refs/heads/<branch>`, and, when it has
+`onPush.filePatterns`, whose patterns admit the changed files (the
+`added`, `modified` and `removed` of every commit and of `head_commit`),
+with Kelos' rule and doublestar globs: the files matching an `exclude`
+glob are dropped, and a file must remain and, with `include` globs, match
+one. Each is queued as a `branch-head` build of the `after` SHA (id
+`push-<first 12 of after>-<6 hex>`, `source: push`, `requestedBy:
+github:<pusher.name>`); a force push too (the pending build takes the new
+SHA). A deleted branch, a zero `after`, a tag or a push no image matches
+queues nothing. GitHub lists at most 2048 commits in a payload: a push
+listing that many is logged as a warning, as the files of the commits
+left out are not matched. The answer, 202 `{"builds": [{"id", "image",
+"environment"}, ...]}` (the build carrying each request), comes once every
+build is stored; 400 for a body that does not decode as a push payload,
+500 `internal
+error` when the database fails (GitHub may redeliver: the same push gets
+the same ids, and a known id changes nothing).
+
+The 6 hex digits ending both ids are the start of the SHA-256 of
+`<image>\0<environment>`: one push may build several images, and ids are
+unique across keys.
 
 ## API
 
@@ -127,6 +198,7 @@ A `POST` with a valid bearer is accepted whatever its signature header.
 | `GET /api/v1/queues` | bearer | 200 and the snapshot |
 | `GET /api/v1/events` | bearer | the event stream; 503 `{"error": "too many event streams"}` past 64 open streams, `{"error": "shutting down"}` once the shutdown started |
 | `GET /healthz`, `GET /readyz` | none | the probes (above), `text/plain` |
+| `POST /webhook/github` | webhook signature | GitHub push deliveries ("GitHub", above) |
 
 The submit body is `{"id", "image", "environment", "ref", "requestedBy"}`,
 all strings; other fields are ignored. A 400 lists one line per bad field,

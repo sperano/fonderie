@@ -79,26 +79,39 @@ func (s *Scheduler) ready(b store.Build, reads map[commit]checkRead) (bool, stri
 	case read.err != nil:
 		return false, fmt.Sprintf("reading checks: %v", read.err)
 	}
-	if problems := checkProblems(img.OnPush.RequiredChecks, read.runs); len(problems) > 0 {
-		return false, "checks not passed: " + strings.Join(problems, ", ")
+	if problem := checksProblem(img.OnPush.RequiredChecks, read.runs); problem != "" {
+		return false, problem
 	}
 	return true, ""
 }
 
-// checkProblems lists, in the catalogue's order, every required check that
-// is missing, unfinished (its status) or failed (its conclusion).
-func checkProblems(required []string, runs []CheckRun) []string {
-	var problems []string
+// checksProblem says why the required checks have not passed, as
+// Hollingsworth's image_build_dispatch.checks_problem does: the first
+// non-empty group of missing, unfinished (status not completed) and failed
+// (a conclusion not in passingConclusions) required checks, sorted, as
+// "<group> required checks: a, b"; empty when every one passed. runs holds
+// the latest run per name.
+func checksProblem(required []string, runs []CheckRun) string {
+	var missing, unfinished, failed []string
 	for _, name := range required {
 		i := slices.IndexFunc(runs, func(r CheckRun) bool { return r.Name == name })
 		switch {
 		case i < 0:
-			problems = append(problems, name+" missing")
+			missing = append(missing, name)
 		case runs[i].Status != checkCompleted:
-			problems = append(problems, name+" "+runs[i].Status)
+			unfinished = append(unfinished, name)
 		case !slices.Contains(passingConclusions, runs[i].Conclusion):
-			problems = append(problems, name+" "+runs[i].Conclusion)
+			failed = append(failed, name)
 		}
 	}
-	return problems
+	for _, group := range []struct {
+		label string
+		names []string
+	}{{"missing", missing}, {"unfinished", unfinished}, {"failed", failed}} {
+		if len(group.names) > 0 {
+			slices.Sort(group.names)
+			return group.label + " required checks: " + strings.Join(group.names, ", ")
+		}
+	}
+	return ""
 }

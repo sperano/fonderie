@@ -1,0 +1,24 @@
+{
+  "zen": "Keep it logically awesome.",
+  "hook_id": 1,
+  "hook": {
+    "type": "Repository",
+    "events": [
+      "push"
+    ]
+  },
+  "repository": {
+    "id": 1,
+    "name": "puckdb",
+    "full_name": "sperano/puckdb",
+    "private": false,
+    "owner": {
+      "name": "sperano",
+      "login": "sperano"
+    },
+    "default_branch": "main"
+  },
+  "sender": {
+    "login": "sperano"
+  }
+}

@@ -1,0 +1,206 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"k8s.io/client-go/dynamic"
+
+	"github.com/sperano/fonderie/internal/config"
+	"github.com/sperano/fonderie/internal/github"
+	"github.com/sperano/fonderie/internal/signature"
+	"github.com/sperano/fonderie/internal/store/storetest"
+)
+
+const (
+	// testKeyBits is the test App key's size: GitHub's App keys are 2048
+	// bits.
+	testKeyBits   = 2048
+	webhookSecret = "serve-test-webhook"
+	puckdbHead    = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+	vigieHead     = "b1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+	gordonPush    = "c1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+	// The ids reconcile and the push get, worked out by hand:
+	// <prefix>-<12 of the SHA>-<6 hex of SHA-256("<image>\0hollingsworth")>.
+	puckdbReconcileID = "reconcile-a1b2c3d4e5f6-b4ee78"
+	vigieReconcileID  = "reconcile-b1b2c3d4e5f6-635609"
+	gordonPushID      = "push-c1b2c3d4e5f6-b486f0"
+)
+
+func TestServeRefusesAHalfSetGitHubApp(t *testing.T) {
+	e := serveEnv("postgres://unused")
+	e[config.EnvGitHubAppID] = "12"
+	want := "FONDERIE_GITHUB_APP_ID set without FONDERIE_GITHUB_APP_INSTALLATION_ID, " +
+		"FONDERIE_GITHUB_APP_PRIVATE_KEY_FILE: set them together or not at all"
+	if got := serveError(t, e); got != want {
+		t.Fatalf("err = %q, want %q", got, want)
+	}
+}
+
+func TestServeRefusesAGitHubAppKeyThatIsNotPEM(t *testing.T) {
+	e := serveEnv("postgres://unused")
+	key := writeSecret(t, t.TempDir(), "app.pem", "s3cret")
+	e[config.EnvGitHubAppID], e[config.EnvGitHubAppInstallationID] = "12", "34"
+	e[config.EnvGitHubAppPrivateKeyFile] = key
+	if got, want := serveError(t, e), "github app: "+key+": not PEM"; got != want {
+		t.Fatalf("err = %q, want %q", got, want)
+	}
+}
+
+// fakeGitHub mints installation tokens and answers the branch heads of
+// puckdb and vigie, recording what it was asked.
+type fakeGitHub struct {
+	mu   sync.Mutex
+	asks []string
+}
+
+func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	g.asks = append(g.asks, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+	g.mu.Unlock()
+	heads := map[string]string{
+		"/repos/sperano/puckdb/branches/main": puckdbHead, "/repos/sperano/vigie/branches/main": vigieHead,
+	}
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/34/access_tokens":
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_serve", "expires_at": time.Now().Add(time.Hour),
+			"permissions": github.ReadOnlyPermissions})
+	case r.Method == http.MethodGet && heads[r.URL.Path] != "":
+		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]string{"sha": heads[r.URL.Path]}})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (g *fakeGitHub) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asks)
+}
+
+func appKeyFile(t *testing.T, dir string) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, testKeyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writeSecret(t, dir, "app.pem",
+		string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
+}
+
+// waitForPending reads the event stream until a snapshot holds every id
+// pending, or fails after waitTimeout.
+func waitForPending(t *testing.T, addr net.Addr, ids ...string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr.String()+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+apiToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	lines := bufio.NewScanner(resp.Body)
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		var snap struct {
+			Queues []struct{ Pending []struct{ ID string } }
+		}
+		if err := json.Unmarshal([]byte(data), &snap); err != nil {
+			t.Fatal(err)
+		}
+		var pending []string
+		for _, q := range snap.Queues {
+			for _, b := range q.Pending {
+				pending = append(pending, b.ID)
+			}
+		}
+		if !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(pending, id) }) {
+			return
+		}
+	}
+	t.Fatalf("the stream ended without %q pending: %v", ids, lines.Err())
+}
+
+// TestServeReconcilesAndServesTheWebhook runs serve with a GitHub App on a
+// fake GitHub: once the builds are recovered the reconcile round queues
+// the coalescing images' heads, read with the minted token, and a signed
+// push is queued through the webhook.
+func TestServeReconcilesAndServesTheWebhook(t *testing.T) {
+	_, dbURL := storetest.Open(t)
+	gh := &fakeGitHub{}
+	api := httptest.NewServer(gh)
+	t.Cleanup(api.Close)
+	c := newCluster()
+	close(c.release)
+	d := deps{kube: func() (dynamic.Interface, error) { return c.fake, nil }, githubAPI: api.URL}
+	dir := t.TempDir()
+	e := serveEnv(dbURL)
+	e[config.EnvAPITokenFile] = writeSecret(t, dir, "token", apiToken)
+	e[config.EnvWebhookSecretFile] = writeSecret(t, dir, "webhook", webhookSecret)
+	e[config.EnvGitHubAppID], e[config.EnvGitHubAppInstallationID] = "12", "34"
+	e[config.EnvGitHubAppPrivateKeyFile] = appKeyFile(t, dir)
+	addr, stop := startServe(t, e, d)
+	waitForPending(t, addr, puckdbReconcileID, vigieReconcileID)
+	assertPushQueued(t, addr)
+	stop()
+	want := []string{
+		"POST /app/installations/34/access_tokens " + "Bearer ",
+		"GET /repos/sperano/puckdb/branches/main Bearer ghs_serve",
+		"GET /repos/sperano/vigie/branches/main Bearer ghs_serve",
+	}
+	got := gh.requests()
+	if len(got) < len(want) || !strings.HasPrefix(got[0], want[0]) || !slices.Equal(got[1:3], want[1:]) {
+		t.Fatalf("GitHub was asked %q, want a mint (with a JWT) then %q", got, want[1:])
+	}
+}
+
+func assertPushQueued(t *testing.T, addr net.Addr) {
+	t.Helper()
+	body := []byte(`{"ref": "refs/heads/main", "after": "` + gordonPush + `",
+		"repository": {"full_name": "sperano/gordon"}, "pusher": {"name": "sperano"},
+		"commits": [{"modified": ["main.go"]}]}`)
+	req, _ := http.NewRequest(http.MethodPost, "http://"+addr.String()+"/webhook/github", bytes.NewReader(body))
+	req.Header.Set(github.EventHeader, "push")
+	req.Header.Set(github.SignatureHeader, signature.Prefix+signature.Sign([]byte(webhookSecret), body))
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct{ Builds []struct{ ID, Image string } }
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusAccepted || len(got.Builds) != 1 || got.Builds[0].ID != gordonPushID {
+		t.Fatalf("push = %d %+v, want 202 with %s", resp.StatusCode, got, gordonPushID)
+	}
+}
+
+func TestWithoutAnAppCheckRunsAreNotRead(t *testing.T) {
+	runs, err := queueHeads(nil).Checks(context.Background(), "sperano/vigie", vigieHead)
+	if runs != nil || !errors.Is(err, errNoGitHubApp) || err.Error() != "no GitHub App is configured: check runs are not read" {
+		t.Fatalf("Checks = %v, %v; want errNoGitHubApp", runs, err)
+	}
+}

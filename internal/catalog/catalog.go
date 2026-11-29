@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // The defaults of an onPush entry that sets none, as
@@ -177,10 +179,10 @@ func (o *OnPush) validate(branches []string) error {
 	if err := nonEmptyLines("onPush.requiredChecks", o.RequiredChecks); err != nil {
 		return err
 	}
-	if err := nonEmptyLines("onPush.filePatterns.include", o.FilePatterns.Include); err != nil {
+	if err := globs("onPush.filePatterns.include", o.FilePatterns.Include); err != nil {
 		return err
 	}
-	if err := nonEmptyLines("onPush.filePatterns.exclude", o.FilePatterns.Exclude); err != nil {
+	if err := globs("onPush.filePatterns.exclude", o.FilePatterns.Exclude); err != nil {
 		return err
 	}
 	return o.validateTimings()
@@ -220,6 +222,20 @@ func (o *OnPush) applyDefaults() {
 	if o.MaxAttempts == 0 {
 		o.MaxAttempts = DefaultMaxAttempts
 	}
+}
+
+// globs checks a file pattern list: non-empty single lines that are valid
+// doublestar globs (Kelos' syntax), so none silently matches nothing.
+func globs(field string, patterns []string) error {
+	if err := nonEmptyLines(field, patterns); err != nil {
+		return err
+	}
+	for _, p := range patterns {
+		if !doublestar.ValidatePattern(p) {
+			return fmt.Errorf("%s: %q is not a valid glob", field, p)
+		}
+	}
+	return nil
 }
 
 func nonEmptyLines(field string, values []string) error {
