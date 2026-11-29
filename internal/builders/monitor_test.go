@@ -294,3 +294,48 @@ func assertStatuses(t *testing.T, got, want []Status) {
 		}
 	}
 }
+
+// blockingHandler is a slog handler whose Handle reports it was entered,
+// then blocks until release is closed.
+type blockingHandler struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *blockingHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *blockingHandler) Handle(context.Context, slog.Record) error {
+	h.once.Do(func() { close(h.entered) })
+	<-h.release
+	return nil
+}
+
+func (h *blockingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *blockingHandler) WithGroup(string) slog.Handler      { return h }
+
+func TestASlowLogDoesNotHoldUpSnapshot(t *testing.T) {
+	logger := &blockingHandler{entered: make(chan struct{}), release: make(chan struct{})}
+	m := NewMonitor(servers, newProber(), &clock{now: t0}, slog.New(logger))
+	probed := make(chan struct{})
+	go func() {
+		defer close(probed)
+		m.ProbeAll(context.Background())
+	}()
+	t.Cleanup(func() {
+		close(logger.release)
+		<-probed
+	})
+	waitSignal(t, logger.entered)
+	snap := make(chan []Status, 1)
+	go func() { snap <- m.Snapshot() }()
+	select {
+	case got := <-snap:
+		assertStatuses(t, got, []Status{
+			{Platform: "linux/amd64", Address: amd64Addr, State: Healthy, Workers: 1, CheckedAt: t0, Since: t0},
+			{Platform: "linux/arm64", Address: arm64Addr, State: Healthy, Workers: 2, CheckedAt: t0, Since: t0},
+		})
+	case <-time.After(waitTimeout):
+		t.Fatal("Snapshot blocked while a change was being logged")
+	}
+}
