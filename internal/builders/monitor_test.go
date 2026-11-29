@@ -161,6 +161,28 @@ func TestAFlipUpdatesSinceAndNotifiesOnce(t *testing.T) {
 	}
 }
 
+func TestARecoveryIsLoggedAtInfo(t *testing.T) {
+	h := newHarness()
+	h.prober.set(arm64Addr, result{err: errors.New("unexpected EOF")})
+	h.m.ProbeAll(context.Background())
+	h.prober.set(arm64Addr, result{workers: 2})
+	h.m.ProbeAll(context.Background())
+	want := `level=INFO msg="builder linux/arm64: unreachable -> healthy" platform=linux/arm64 address=tcp://bk-arm64:1234 state=healthy workers=2` + "\n"
+	if !strings.HasSuffix(h.logs.String(), want) {
+		t.Errorf("logs %q do not end with %s", h.logs.String(), want)
+	}
+}
+
+func TestAnUnhealthyFirstProbeIsLoggedAtWarnWithoutAPreviousState(t *testing.T) {
+	h := newHarness()
+	h.prober.set(arm64Addr, result{err: errors.New("unexpected EOF")})
+	h.m.ProbeAll(context.Background())
+	want := `level=WARN msg="builder linux/arm64: unreachable: unexpected EOF" platform=linux/arm64 address=tcp://bk-arm64:1234 state=unreachable workers=0 err="unexpected EOF"` + "\n"
+	if !strings.Contains(h.logs.String(), want) {
+		t.Errorf("logs %q lack %s", h.logs.String(), want)
+	}
+}
+
 func TestIdenticalProbesKeepSinceAndNotifyNothing(t *testing.T) {
 	h := newHarness()
 	h.prober.set(arm64Addr, result{err: errors.New("x509: certificate signed by unknown authority")})
@@ -239,6 +261,10 @@ func TestRunProbesAtOnceThenAtEveryTick(t *testing.T) {
 		defer close(done)
 		h.m.Run(ctx, tick)
 	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	waitSignal(t, changed)
 	h.prober.set(amd64Addr, result{err: errors.New("unexpected EOF")})
 	tick <- t0
@@ -246,8 +272,6 @@ func TestRunProbesAtOnceThenAtEveryTick(t *testing.T) {
 	if got := h.m.Snapshot()[0]; got.State != Unreachable || got.Error != "unexpected EOF" {
 		t.Errorf("amd64 = %+v after the tick, want unreachable", got)
 	}
-	cancel()
-	<-done
 }
 
 func waitSignal(t *testing.T, ch <-chan struct{}) {

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -38,11 +39,19 @@ type workerLister interface {
 	Close() error
 }
 
-// dialFunc opens a BuildKit client: client.New in production.
-type dialFunc func(ctx context.Context, address string, opts ...client.ClientOpt) (workerLister, error)
+// tlsFiles is how a probe authenticates: the name the server certificate
+// must carry, the CA verifying it, and the client certificate and key.
+type tlsFiles struct {
+	ServerName, CA, Cert, Key string
+}
 
-func dialBuildKit(ctx context.Context, address string, opts ...client.ClientOpt) (workerLister, error) {
-	return client.New(ctx, address, opts...)
+// dialFunc opens a BuildKit client: dialBuildKit in production.
+type dialFunc func(ctx context.Context, address string, files tlsFiles) (workerLister, error)
+
+func dialBuildKit(ctx context.Context, address string, files tlsFiles) (workerLister, error) {
+	return client.New(ctx, address,
+		client.WithServerConfig(files.ServerName, files.CA),
+		client.WithCredentials(files.Cert, files.Key))
 }
 
 // ClientProber is the Prober on github.com/moby/buildkit/client, with the
@@ -50,36 +59,41 @@ func dialBuildKit(ctx context.Context, address string, opts ...client.ClientOpt)
 type ClientProber struct {
 	certDir string
 	dial    dialFunc
+	log     *slog.Logger
 }
 
 // NewClientProber returns a prober authenticating with the certificate
-// in certDir.
-func NewClientProber(certDir string) *ClientProber {
-	return &ClientProber{certDir: certDir, dial: dialBuildKit}
+// in certDir, logging to log what does not change a probe's result.
+func NewClientProber(certDir string, log *slog.Logger) *ClientProber {
+	return &ClientProber{certDir: certDir, dial: dialBuildKit, log: log}
 }
 
 // Probe connects to address (tcp://host:port), verifying the server
 // against ca.crt under the name host, as the runner's servername=, lists
-// its workers and closes the client.
+// its workers and closes the client. A failure to close is logged, not
+// returned: the builder answered.
 func (p *ClientProber) Probe(ctx context.Context, address string) (int, error) {
 	serverName, err := hostOf(address)
 	if err != nil {
 		return 0, err
 	}
-	c, err := p.dial(ctx, address,
-		client.WithServerConfig(serverName, filepath.Join(p.certDir, caFile)),
-		client.WithCredentials(filepath.Join(p.certDir, certFile), filepath.Join(p.certDir, keyFile)))
+	c, err := p.dial(ctx, address, p.files(serverName))
 	if err != nil {
 		return 0, err
 	}
 	workers, err := c.ListWorkers(ctx)
-	if closeErr := c.Close(); err == nil && closeErr != nil {
-		return 0, fmt.Errorf("closing the client: %w", closeErr)
+	if closeErr := c.Close(); closeErr != nil {
+		p.log.Warn("closing the BuildKit client", "address", address, "err", closeErr)
 	}
 	if err != nil {
 		return 0, err
 	}
 	return len(workers), nil
+}
+
+func (p *ClientProber) files(serverName string) tlsFiles {
+	return tlsFiles{ServerName: serverName, CA: filepath.Join(p.certDir, caFile),
+		Cert: filepath.Join(p.certDir, certFile), Key: filepath.Join(p.certDir, keyFile)}
 }
 
 func hostOf(address string) (string, error) {

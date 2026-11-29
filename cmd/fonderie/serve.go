@@ -101,7 +101,7 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	svc.sched = queue.New(s, svc.tasks, queueHeads(heads), cat, svc.clock)
 	svc.obs = svc.tasks.NewObserver(svc.sched, svc.clock, log)
 	if cfg.BuilderProbesEnabled() {
-		svc.probes = builders.NewMonitor(cfg.BuildKitServers, builders.NewClientProber(cfg.BuildKitCertDir), svc.clock, log)
+		svc.probes = builders.NewMonitor(cfg.BuildKitServers, builders.NewClientProber(cfg.BuildKitCertDir, log), svc.clock, log)
 	}
 	log.Info("serving", "listen", ln.Addr().String())
 	if d.listening != nil {

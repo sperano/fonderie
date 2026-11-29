@@ -1,18 +1,25 @@
 package builders
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	controlapi "github.com/moby/buildkit/api/services/control"
+	apitypes "github.com/moby/buildkit/api/types"
 	"github.com/moby/buildkit/client"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 
 	"github.com/sperano/fonderie/internal/builders/builderstest"
@@ -77,34 +84,34 @@ type fakeDialer struct {
 	c         *fakeClient
 	err       error
 	addresses []string
-	options   int
+	files     []tlsFiles
 }
 
-func (d *fakeDialer) dial(_ context.Context, address string, opts ...client.ClientOpt) (workerLister, error) {
+func (d *fakeDialer) dial(_ context.Context, address string, files tlsFiles) (workerLister, error) {
 	d.addresses = append(d.addresses, address)
-	d.options = len(opts)
+	d.files = append(d.files, files)
 	if d.err != nil {
 		return nil, d.err
 	}
 	return d.c, nil
 }
 
-func fakeProber(d *fakeDialer) *ClientProber {
-	return &ClientProber{certDir: "/certs", dial: d.dial}
+func fakeProber(d *fakeDialer, logs *bytes.Buffer) *ClientProber {
+	return &ClientProber{certDir: "/certs", dial: d.dial, log: slog.New(slog.NewTextHandler(logs, nil))}
 }
 
 func TestProbeCallsListWorkersThenCloseOnly(t *testing.T) {
 	d := &fakeDialer{c: &fakeClient{workers: 2}}
-	n, err := fakeProber(d).Probe(context.Background(), "tcp://bk-amd64:1234")
+	n, err := fakeProber(d, &bytes.Buffer{}).Probe(context.Background(), "tcp://bk-amd64:1234")
 	if err != nil || n != 2 {
 		t.Fatalf("Probe = %d, %v; want 2, nil", n, err)
 	}
 	if want := []string{"tcp://bk-amd64:1234"}; !slices.Equal(d.addresses, want) {
 		t.Errorf("dialled %q, want %q", d.addresses, want)
 	}
-	// The server config (name and CA) and the client credentials.
-	if d.options != 2 {
-		t.Errorf("dialled with %d options, want 2", d.options)
+	want := []tlsFiles{{ServerName: "bk-amd64", CA: "/certs/ca.crt", Cert: "/certs/tls.crt", Key: "/certs/tls.key"}}
+	if !slices.Equal(d.files, want) {
+		t.Errorf("dialled with %+v, want %+v", d.files, want)
 	}
 	if want := []string{"ListWorkers(0 options)", "Close"}; !slices.Equal(d.c.calls, want) {
 		t.Errorf("calls %q, want %q", d.c.calls, want)
@@ -114,7 +121,7 @@ func TestProbeCallsListWorkersThenCloseOnly(t *testing.T) {
 func TestProbeClosesTheClientAfterAFailure(t *testing.T) {
 	listErr := status.Error(codes.Unavailable, "down")
 	d := &fakeDialer{c: &fakeClient{listErr: listErr, closeErr: errors.New("close failed too")}}
-	_, err := fakeProber(d).Probe(context.Background(), "tcp://bk:1234")
+	_, err := fakeProber(d, &bytes.Buffer{}).Probe(context.Background(), "tcp://bk:1234")
 	if !errors.Is(err, listErr) {
 		t.Fatalf("err = %v, want the ListWorkers error", err)
 	}
@@ -123,19 +130,23 @@ func TestProbeClosesTheClientAfterAFailure(t *testing.T) {
 	}
 }
 
-func TestProbeReturnsACloseFailure(t *testing.T) {
-	closeErr := errors.New("close failed")
-	d := &fakeDialer{c: &fakeClient{workers: 1, closeErr: closeErr}}
-	_, err := fakeProber(d).Probe(context.Background(), "tcp://bk:1234")
-	if !errors.Is(err, closeErr) || err.Error() != "closing the client: close failed" {
-		t.Fatalf("err = %v, want closing the client: close failed", err)
+func TestProbeLogsACloseFailureAndKeepsTheWorkers(t *testing.T) {
+	d := &fakeDialer{c: &fakeClient{workers: 1, closeErr: errors.New("close failed")}}
+	logs := &bytes.Buffer{}
+	n, err := fakeProber(d, logs).Probe(context.Background(), "tcp://bk:1234")
+	if err != nil || n != 1 {
+		t.Fatalf("Probe = %d, %v; want 1, nil", n, err)
+	}
+	want := `level=WARN msg="closing the BuildKit client" address=tcp://bk:1234 err="close failed"`
+	if !strings.Contains(logs.String(), want) {
+		t.Errorf("logs %q lack %s", logs.String(), want)
 	}
 }
 
 func TestProbeReturnsADialFailure(t *testing.T) {
 	dialErr := errors.New("bad credentials")
 	d := &fakeDialer{c: &fakeClient{}, err: dialErr}
-	_, err := fakeProber(d).Probe(context.Background(), "tcp://bk:1234")
+	_, err := fakeProber(d, &bytes.Buffer{}).Probe(context.Background(), "tcp://bk:1234")
 	if !errors.Is(err, dialErr) {
 		t.Fatalf("err = %v, want the dial error", err)
 	}
@@ -146,7 +157,7 @@ func TestProbeReturnsADialFailure(t *testing.T) {
 
 func TestProbeRefusesAnAddressWithoutAHost(t *testing.T) {
 	d := &fakeDialer{c: &fakeClient{}}
-	_, err := fakeProber(d).Probe(context.Background(), "tcp://:1234")
+	_, err := fakeProber(d, &bytes.Buffer{}).Probe(context.Background(), "tcp://:1234")
 	if err == nil || err.Error() != `address "tcp://:1234" is not tcp://host:port` {
 		t.Fatalf("err = %v", err)
 	}
@@ -167,7 +178,7 @@ func TestRealProbeOfAClosedPortIsUnreachable(t *testing.T) {
 	certs := builderstest.WriteClientCerts(t)
 	ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
 	defer cancel()
-	_, err = NewClientProber(certs).Probe(ctx, "tcp://"+addr)
+	_, err = NewClientProber(certs, slog.New(slog.DiscardHandler)).Probe(ctx, "tcp://"+addr)
 	if got := Classify(err); got != Unreachable {
 		t.Fatalf("Classify(%v) = %s, want unreachable", err, got)
 	}
@@ -186,12 +197,80 @@ func TestRealProbeOfAServerOutsideTheCAIsRefused(t *testing.T) {
 	certs := builderstest.WriteClientCerts(t)
 	ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
 	defer cancel()
-	_, err = NewClientProber(certs).Probe(ctx, "tcp://"+ln.Addr().String())
+	_, err = NewClientProber(certs, slog.New(slog.DiscardHandler)).Probe(ctx, "tcp://"+ln.Addr().String())
 	if got := Classify(err); got != Refused {
 		t.Fatalf("Classify(%v) = %s, want refused", err, got)
 	}
 	if !strings.Contains(err.Error(), "x509: certificate signed by unknown authority") {
 		t.Fatalf("err = %v, want the server certificate rejected", err)
+	}
+}
+
+// workerCount is the number of workers the fake BuildKit server lists.
+const workerCount = 3
+
+// controlServer is a BuildKit server answering ListWorkers only.
+type controlServer struct {
+	controlapi.UnimplementedControlServer
+}
+
+func (controlServer) ListWorkers(context.Context, *controlapi.ListWorkersRequest) (*controlapi.ListWorkersResponse, error) {
+	resp := &controlapi.ListWorkersResponse{}
+	for i := range workerCount {
+		resp.Record = append(resp.Record, &apitypes.WorkerRecord{ID: fmt.Sprintf("w%d", i)})
+	}
+	return resp, nil
+}
+
+// serveBuildKit serves controlServer over cfg on 127.0.0.1 and returns
+// its tcp:// address.
+func serveBuildKit(t *testing.T, cfg *tls.Config) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer(grpc.Creds(credentials.NewTLS(cfg)))
+	controlapi.RegisterControlServer(srv, controlServer{})
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		_ = srv.Serve(ln)
+	}()
+	t.Cleanup(func() {
+		srv.Stop()
+		<-served
+	})
+	return "tcp://" + ln.Addr().String()
+}
+
+// TestRealProbeOfAPoolServerIsHealthy completes the mTLS handshake with a
+// server the pool CA signed that requires a client certificate the CA
+// signed: dropping either the CA or the client certificate fails it.
+func TestRealProbeOfAPoolServerIsHealthy(t *testing.T) {
+	pool := builderstest.WritePool(t)
+	addr := serveBuildKit(t, pool.ServerConfig(t))
+	ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
+	defer cancel()
+	n, err := NewClientProber(pool.Dir, slog.New(slog.DiscardHandler)).Probe(ctx, addr)
+	if err != nil || n != workerCount {
+		t.Fatalf("Probe = %d, %v; want %d, nil", n, err, workerCount)
+	}
+}
+
+// TestRealProbeOfAServerRefusingTheClientIsRefused serves a pool server
+// that trusts another CA for its clients.
+func TestRealProbeOfAServerRefusingTheClientIsRefused(t *testing.T) {
+	pool := builderstest.WritePool(t)
+	cfg := pool.ServerConfig(t)
+	cfg.ClientCAs = x509.NewCertPool()
+	cfg.ClientCAs.AddCert(builderstest.WritePool(t).CA)
+	addr := serveBuildKit(t, cfg)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
+	defer cancel()
+	_, err := NewClientProber(pool.Dir, slog.New(slog.DiscardHandler)).Probe(ctx, addr)
+	if got := Classify(err); got != Refused {
+		t.Fatalf("Classify(%v) = %s, want refused", err, got)
 	}
 }
 

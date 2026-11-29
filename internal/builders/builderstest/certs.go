@@ -21,6 +21,37 @@ import (
 // directory, as FONDERIE_BUILDKIT_CERT_DIR holds them.
 func WriteClientCerts(t *testing.T) string {
 	t.Helper()
+	return WritePool(t).Dir
+}
+
+// Pool is a certificate directory and the CA that signed it, which can
+// sign the pool's server certificates too.
+type Pool struct {
+	// Dir holds ca.crt, tls.crt and tls.key.
+	Dir   string
+	CA    *x509.Certificate
+	caKey *ecdsa.PrivateKey
+}
+
+// ServerConfig is the TLS configuration of a BuildKit server of the pool:
+// a certificate for 127.0.0.1 the CA signed, and client certificates
+// required and verified against the CA.
+func (p Pool) ServerConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	key, der := newCert(t, &x509.Certificate{SerialNumber: big.NewInt(4),
+		Subject: pkix.Name{CommonName: "127.0.0.1"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}, p.CA, p.caKey)
+	clients := x509.NewCertPool()
+	clients.AddCert(p.CA)
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients}
+}
+
+// WritePool writes a CA and a client certificate it signed in a new
+// directory, as FONDERIE_BUILDKIT_CERT_DIR holds them, and returns it with
+// the CA.
+func WritePool(t *testing.T) Pool {
+	t.Helper()
 	caKey, caDER := newCert(t, &x509.Certificate{SerialNumber: big.NewInt(1),
 		Subject: pkix.Name{CommonName: "pool CA"}, IsCA: true, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageCertSign}, nil, nil)
@@ -39,7 +70,7 @@ func WriteClientCerts(t *testing.T) string {
 	writePEM(t, filepath.Join(dir, "ca.crt"), "CERTIFICATE", caDER)
 	writePEM(t, filepath.Join(dir, "tls.crt"), "CERTIFICATE", der)
 	writePEM(t, filepath.Join(dir, "tls.key"), "EC PRIVATE KEY", keyDER)
-	return dir
+	return Pool{Dir: dir, CA: ca, caKey: caKey}
 }
 
 // SelfSigned is a server certificate for 127.0.0.1 no CA signed.

@@ -100,34 +100,49 @@ func (m *Monitor) probe(ctx context.Context, platform, address string, now time.
 	return st
 }
 
+// change is a builder's change of state; prev is zero on its first probe.
+type change struct {
+	prev, st Status
+	known    bool
+}
+
 // record stores results, keeping Since while a builder's state holds,
-// logs each change of state and notifies the subscribers once if any.
+// notifies the subscribers once if a state changed, then logs each change
+// outside mu, so a slow log never holds up a Snapshot.
 func (m *Monitor) record(results []Status) {
 	slices.SortFunc(results, func(a, b Status) int { return strings.Compare(a.Platform, b.Platform) })
+	for _, c := range m.store(results) {
+		m.logChange(c)
+	}
+}
+
+// store records results under mu and returns the changes of state.
+func (m *Monitor) store(results []Status) []change {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	changed := false
+	var changes []change
 	for _, st := range results {
 		prev, known := m.statuses[st.Platform]
 		if known && prev.State == st.State {
 			st.Since = prev.Since
 		} else {
 			st.Since = st.CheckedAt
-			changed = true
-			m.logChange(prev, known, st)
+			changes = append(changes, change{prev: prev, st: st, known: known})
 		}
 		m.statuses[st.Platform] = st
 	}
-	if changed {
+	if len(changes) > 0 {
 		m.notify()
 	}
+	return changes
 }
 
 // logChange logs a builder's new state: never the certificate.
-func (m *Monitor) logChange(prev Status, known bool, st Status) {
+func (m *Monitor) logChange(c change) {
+	st := c.st
 	msg := "builder " + st.Platform + ": "
-	if known {
-		msg += string(prev.State) + " -> "
+	if c.known {
+		msg += string(c.prev.State) + " -> "
 	}
 	msg += string(st.State)
 	attrs := []any{"platform", st.Platform, "address", st.Address, "state", st.State, "workers", st.Workers}

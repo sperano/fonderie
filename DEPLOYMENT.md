@@ -23,7 +23,9 @@ release migrated it) is accepted, so the old pod keeps serving during a
 rollout.
 
 Exit codes: 0 success, 1 failure (logged as JSON on stderr with the cause),
-2 usage (no or an unknown subcommand). On SIGTERM `serve` stops its tick
+2 usage (no or an unknown subcommand). On SIGTERM `serve` cancels the
+builder probes at once (a probe round in flight records nothing; it waits
+for them to end before closing the database), stops its tick
 loop (a Task being created is still recorded or deleted, within 30 s), then
 its Task watch, then stops accepting HTTP, lets in-flight requests finish for up
 to 10 s, closes the database and exits 0, or 1 when the 10 s limit cuts
@@ -55,7 +57,9 @@ both below, are served on the same port.
 
 Configuration comes from environment variables only. An empty value counts
 as unset. A secret is always a file (a mounted Secret) named by a `*_FILE`
-variable, never a value. `serve` checks every variable at start and exits
+variable, never a value; the one exception is the BuildKit client
+certificate, a mounted Secret directory named by
+`FONDERIE_BUILDKIT_CERT_DIR`. `serve` checks every variable at start and exits
 1 listing every problem, each naming its variable; a file a variable names
 must exist and be a non-empty regular file. The catalogue and the Task
 template are then read and validated, and so is the App's private key;
@@ -170,7 +174,8 @@ With `FONDERIE_BUILDKIT_SERVERS` and `FONDERIE_BUILDKIT_CERT_DIR` set,
 `FONDERIE_BUILDER_PROBE_INTERVAL`, all in parallel, each bounded to 10 s:
 it connects over mTLS, verifying the server against `ca.crt` under the
 name of the address's host (the runner's `servername=`), presenting
-`tls.crt` / `tls.key`, calls `ListWorkers`, and closes the connection.
+`tls.crt` / `tls.key`, calls `ListWorkers`, and closes the connection (a
+failure to close is logged and leaves the result as it is).
 This is what the runner's `docker buildx inspect --bootstrap` does.
 
 The certificate directory is the `publish` pool client Secret of

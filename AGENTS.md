@@ -63,7 +63,9 @@ database change.
 - Hollingsworth's catalogue is the source of truth for images; a request
   for an image or environment it lacks is refused (`catalog.Lookup`).
 - Configuration is environment variables only; secrets are files named by
-  `*_FILE` variables. Never log a secret, a token or the database URL.
+  `*_FILE` variables, except the BuildKit client certificate, a directory
+  named by `FONDERIE_BUILDKIT_CERT_DIR`. Never log a secret, a token or the
+  database URL.
 - `serve` never migrates; it refuses to start on a schema behind the binary.
 
 ## Database changes
