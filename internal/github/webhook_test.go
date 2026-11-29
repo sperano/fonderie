@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/sperano/fonderie/internal/queue"
@@ -153,6 +155,36 @@ func TestWebhookReadsTheHeadCommitOfATruncatedPush(t *testing.T) {
 	wantAnswer(t, code, got, http.StatusAccepted, builds([3]string{kelosAgentPushA, "kelos-agent", "hollingsworth"}))
 }
 
+func TestWebhookWarnsOfAPushAtTheCommitLimit(t *testing.T) {
+	const warning = "files changed only in the commits it left out are not matched"
+	for _, tt := range []struct {
+		commits int
+		warns   bool
+	}{{MaxPushCommits - 1, false}, {MaxPushCommits, true}} {
+		t.Run(fmt.Sprint(tt.commits), func(t *testing.T) {
+			h := newWebhook(t)
+			var push map[string]any
+			if err := json.Unmarshal(payload(t, "push-puckdb.json"), &push); err != nil {
+				t.Fatal(err)
+			}
+			commits := make([]any, tt.commits)
+			for i := range commits {
+				commits[i] = map[string]any{"added": []string{}, "modified": []string{"README.md"}, "removed": []string{}}
+			}
+			push["commits"] = commits
+			body, err := json.Marshal(push)
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, got := h.deliver(t, "push", signed(body), body)
+			wantAnswer(t, code, got, http.StatusAccepted, builds([3]string{puckdbPushA, "puckdb", "hollingsworth"}))
+			if warned := strings.Contains(h.logs.String(), warning); warned != tt.warns {
+				t.Fatalf("warned = %v, want %v; logs %s", warned, tt.warns, h.logs.String())
+			}
+		})
+	}
+}
+
 func TestWebhookQueuesNothingForAPushNoImageBuilds(t *testing.T) {
 	for _, name := range []string{
 		"push-unknown-repository.json", "push-other-branch.json", "push-tag.json",
@@ -227,14 +259,53 @@ func TestWebhookRefusesBadSignatures(t *testing.T) {
 }
 
 func TestWebhookRefusesEveryDeliveryWithoutASecret(t *testing.T) {
-	for name, file := range map[string]string{"unset": "", "unreadable": filepath.Join(t.TempDir(), "gone")} {
-		t.Run(name, func(t *testing.T) {
+	body := payload(t, "push-puckdb.json")
+	// emptyKeySig is what a sender holding no secret can compute.
+	emptyKeySig := signature.Prefix + signature.Sign(nil, body)
+	tests := []struct {
+		name, file, sig string
+	}{
+		{"unset, signed with the empty key", "", emptyKeySig},
+		{"blank file, signed with the empty key", writeFile(t, "blank", " \n"), emptyKeySig},
+		{"unreadable", filepath.Join(t.TempDir(), "gone"), signed(body)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			h := newWebhook(t)
-			h.hook.SecretFile = file
-			body := payload(t, "push-puckdb.json")
-			code, got := h.deliver(t, "push", signed(body), body)
+			h.hook.SecretFile = tt.file
+			code, got := h.deliver(t, "push", tt.sig, body)
 			wantAnswer(t, code, got, http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			if active := h.active(t); len(active) != 0 {
+				t.Fatalf("queued %+v", active)
+			}
 		})
+	}
+}
+
+func TestWebhookRefusesAnUnreadableBody(t *testing.T) {
+	h := newWebhook(t)
+	req := httptest.NewRequest(http.MethodPost, "/webhook/github", iotest.ErrReader(errors.New("connection reset")))
+	req.Header.Set(EventHeader, "push")
+	req.Header.Set(SignatureHeader, signed(nil))
+	rec := httptest.NewRecorder()
+	h.hook.ServeHTTP(rec, req)
+	var got map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("answer %q: %v", rec.Body.String(), err)
+	}
+	wantAnswer(t, rec.Code, got, http.StatusBadRequest, map[string]any{"error": "unreadable body"})
+}
+
+func TestWebhookIgnoresAMalformedAfter(t *testing.T) {
+	h := newWebhook(t)
+	body := bytes.Replace(payload(t, "push-puckdb.json"), []byte(`"after": "`+shaA+`"`), []byte(`"after": "not-a-sha"`), 1)
+	if bytes.Contains(body, []byte(`"after": "`+shaA+`"`)) || !bytes.Contains(body, []byte("not-a-sha")) {
+		t.Fatal("push-puckdb.json's after was not replaced")
+	}
+	code, got := h.deliver(t, "push", signed(body), body)
+	wantAnswer(t, code, got, http.StatusAccepted, builds())
+	if active := h.active(t); len(active) != 0 {
+		t.Fatalf("queued %+v", active)
 	}
 }
 

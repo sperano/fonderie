@@ -221,18 +221,12 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	s, dbURL := storetest.Open(t)
 	insertBuilds(t, s)
 	c := newCluster()
-	listening := make(chan net.Addr, 1)
-	d := deps{kube: func() (dynamic.Interface, error) { return c.fake, nil },
-		listening: func(a net.Addr) { listening <- a }}
-	ctx, cancel := context.WithCancel(context.Background())
-	var stderr bytes.Buffer
-	exited := make(chan int, 1)
+	d := deps{kube: func() (dynamic.Interface, error) { return c.fake, nil }}
 	e := serveEnv(dbURL)
 	dir := t.TempDir()
 	e[config.EnvAPITokenFile] = writeSecret(t, dir, "token", apiToken)
 	e[config.EnvDispatchKeyFile] = writeSecret(t, dir, "key", dispatchKey)
-	go func() { exited <- run(ctx, []string{"serve"}, e.get, &stderr, d) }()
-	addr := <-listening
+	addr, stop := startServe(t, e, d)
 	if code, body := readyz(t, addr); code != http.StatusServiceUnavailable || body != "starting\n" {
 		t.Fatalf("readyz before Recover = %d %q", code, body)
 	}
@@ -249,18 +243,10 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 		t.Fatalf("readyz after Recover = %d %q", code, body)
 	}
 	assertAPIServes(t, addr)
-	cancel()
-	select {
-	case code := <-exited:
-		if code != exitOK {
-			t.Fatalf("serve = %d: %s", code, stderr.String())
-		}
-	case <-time.After(waitTimeout):
-		t.Fatal("serve did not stop")
-	}
+	stderr := stop()
 	// Without a GitHub App the reconcile is off, and says so.
-	if !strings.Contains(stderr.String(), `"msg":"branch-head reconcile is off: no GitHub App is configured"`) {
-		t.Fatalf("serve without an App did not log the reconcile off: %s", stderr.String())
+	if !strings.Contains(stderr, `"msg":"branch-head reconcile is off: no GitHub App is configured"`) {
+		t.Fatalf("serve without an App did not log the reconcile off: %s", stderr)
 	}
 	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "image-build-gordon-lost1")
 	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1-622925f9")
@@ -270,6 +256,48 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	if len(c.lists) < 2 || c.lists[0] != "0" || c.lists[1] != "" {
 		t.Fatalf("list resourceVersions = %q, want the observer's \"0\" then Recover's \"\"", c.lists)
 	}
+}
+
+// startServe runs serve on e and d in the background and returns its
+// address once it listens, and stop, which cancels serve, fails the test
+// unless it exits with exitOK within waitTimeout, and returns its stderr.
+// A serve that exits or does not listen within waitTimeout fails the
+// test; the test's end stops serve on every path.
+func startServe(t *testing.T, e env, d deps) (net.Addr, func() string) {
+	t.Helper()
+	listening := make(chan net.Addr, 1)
+	d.listening = func(a net.Addr) { listening <- a }
+	ctx, cancel := context.WithCancel(context.Background())
+	var stderr bytes.Buffer
+	var code int
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		code = run(ctx, []string{"serve"}, e.get, &stderr, d)
+	}()
+	stop := sync.OnceValue(func() string {
+		cancel()
+		select {
+		case <-exited:
+		case <-time.After(waitTimeout):
+			t.Error("serve did not stop")
+			return ""
+		}
+		if code != exitOK {
+			t.Errorf("serve = %d: %s", code, stderr.String())
+		}
+		return stderr.String()
+	})
+	t.Cleanup(func() { stop() })
+	select {
+	case addr := <-listening:
+		return addr, stop
+	case <-exited:
+		t.Fatalf("serve exited %d before listening: %s", code, stderr.String())
+	case <-time.After(waitTimeout):
+		t.Fatal("serve did not listen")
+	}
+	return nil, nil
 }
 
 func assertBuild(t *testing.T, s *store.Store, id string, state store.State, reason, task string) {

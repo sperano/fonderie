@@ -297,7 +297,7 @@ paths:
                     properties:
                       ignored: {type: string, description: the X-GitHub-Event}
         '400':
-          description: a push body that is not JSON
+          description: a push body that does not decode as a push payload
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}

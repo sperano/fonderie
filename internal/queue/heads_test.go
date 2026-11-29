@@ -42,6 +42,8 @@ func TestSubmitNewHeadSkipsAKnownHead(t *testing.T) {
 	queued := headRow("q", "main", store.StateQueued)
 	manualSame := row("man", "app", store.StateWaiting, 0)
 	manualSame.SHA = shaA
+	queuedOther := headRow("qb", "main", store.StateQueued)
+	queuedOther.SHA, queuedOther.Ref = shaB, shaB
 	cases := []struct {
 		name string
 		rows []store.Build
@@ -55,6 +57,10 @@ func TestSubmitNewHeadSkipsAKnownHead(t *testing.T) {
 		{"last superseded", []store.Build{finishedRow("sup", shaA, store.StateSuperseded, 1)}, "sup"},
 		{"last built before a failure", []store.Build{finishedRow("ok", shaA, store.StateSucceeded, 1),
 			finishedRow("bad", shaB, store.StateFailed, 2)}, "ok"},
+		{"pending of the branch at another sha", []store.Build{queuedOther}, "qb"},
+		{"cancelled", []store.Build{finishedRow("gone", shaA, store.StateCancelled, 1)}, "gone"},
+		{"latest cancelled", []store.Build{finishedRow("gone", shaA, store.StateCancelled, 1),
+			finishedRow("gone2", shaA, store.StateCancelled, 2), finishedRow("built", shaB, store.StateSucceeded, 3)}, "gone2"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,11 +85,19 @@ func TestSubmitNewHeadIgnoresOtherKeysAndOlderBuilds(t *testing.T) {
 		other := headRow("other", "main", store.StateQueued)
 		other.Image = "plain"
 		h.insert(t, other)
+		otherEnv := finishedRow("lab", shaA, store.StateCancelled, 3)
+		otherEnv.Environment = "lab"
+		h.insert(t, otherEnv)
+		dev := headRow("dev", "dev", store.StateQueued)
+		dev.SHA, dev.Ref = shaC, shaC
+		h.insert(t, dev)
 		h.insert(t, finishedRow("old", shaA, store.StateSucceeded, 1))
 		h.insert(t, finishedRow("new", shaB, store.StateSucceeded, 2))
+		h.insert(t, finishedRow("gone", shaC, store.StateCancelled, 4))
 		_, outcome, err := h.s.SubmitNewHead(context.Background(), reconcileReq("r1", shaA))
 		if err != nil || outcome != queue.OutcomeCreated {
-			t.Fatalf("SubmitNewHead = %v, %v; want created: A is not the last built", outcome, err)
+			t.Fatalf("SubmitNewHead = %v, %v; want created: A is not the last built, "+
+				"and only another environment or sha was cancelled", outcome, err)
 		}
 	})
 }

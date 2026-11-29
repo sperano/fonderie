@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -35,12 +36,15 @@ type mintedRequest struct {
 // mintServer stands for GitHub's access-token endpoint. Unless status is
 // set it answers 201 with token "ghs_<n>" for the nth mint, expiring
 // testTokenLifetime after now(), and granting perms (the asked ones when
-// nil).
+// nil). With release set, each request first sends on arrived, then
+// waits for release to be closed.
 type mintServer struct {
-	now    func() time.Time
-	status int
-	body   string
-	perms  map[string]string
+	now     func() time.Time
+	status  int
+	body    string
+	perms   map[string]string
+	arrived chan struct{}
+	release chan struct{}
 
 	mu       sync.Mutex
 	requests []mintedRequest
@@ -55,6 +59,10 @@ func (s *mintServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	n, status, perms := len(s.requests), s.status, s.perms
 	s.mu.Unlock()
+	if s.release != nil {
+		s.arrived <- struct{}{}
+		<-s.release
+	}
 	if status != 0 {
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(s.body))
@@ -243,16 +251,78 @@ func TestMintAcceptsFewerPermissions(t *testing.T) {
 	}
 }
 
-func TestMintRetriesAfterAFailure(t *testing.T) {
-	s := &mintServer{now: fixedNow, status: http.StatusBadGateway}
-	m := newMinter(t, s, fixedNow)
-	if _, err := m.Token(context.Background()); errText(err) != "github app: POST "+testMintPath+": 502 Bad Gateway" {
+func TestMintRetriesOnlyAfterTheBackoff(t *testing.T) {
+	const want502 = "github app: POST " + testMintPath + ": 502 Bad Gateway"
+	c := &clock{t: testNow}
+	s := &mintServer{now: c.now, status: http.StatusBadGateway}
+	m := newMinter(t, s, c.now)
+	if _, err := m.Token(context.Background()); errText(err) != want502 {
 		t.Fatalf("first mint err = %v, want 502", err)
 	}
 	s.mu.Lock()
 	s.status = 0
 	s.mu.Unlock()
+	c.advance(MintFailureBackoff - time.Second)
+	if got, err := m.Token(context.Background()); got != "" || errText(err) != want502 {
+		t.Fatalf("within the backoff: token = %q err=%v, want the 502 again", got, err)
+	}
+	if n := len(s.sent()); n != 1 {
+		t.Fatalf("minted %d times within the backoff, want 1", n)
+	}
+	c.advance(time.Second)
 	if got, err := m.Token(context.Background()); err != nil || got != "ghs_2" {
-		t.Errorf("token = %q err=%v, want ghs_2", got, err)
+		t.Errorf("after the backoff: token = %q err=%v, want ghs_2", got, err)
+	}
+}
+
+// blockedMinter returns a minter whose server holds every mint until the
+// returned release is called (also at cleanup).
+func blockedMinter(t *testing.T) (*Tokens, *mintServer, func()) {
+	t.Helper()
+	s := &mintServer{now: fixedNow, arrived: make(chan struct{}, 1), release: make(chan struct{})}
+	m := newMinter(t, s, fixedNow)
+	release := sync.OnceFunc(func() { close(s.release) })
+	t.Cleanup(release)
+	return m, s, release
+}
+
+func TestTokenWaiterGivesUpOnItsContext(t *testing.T) {
+	m, s, release := blockedMinter(t)
+	first := make(chan string)
+	go func() {
+		token, _ := m.Token(context.Background())
+		first <- token
+	}()
+	<-s.arrived
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := m.Token(ctx); got != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("waiter: token = %q err=%v, want context.Canceled while the mint runs", got, err)
+	}
+	release()
+	if got := <-first; got != "ghs_1" {
+		t.Fatalf("minting caller got %q, want ghs_1", got)
+	}
+	if n := len(s.sent()); n != 1 {
+		t.Errorf("minted %d times, want 1: the waiter must not mint", n)
+	}
+}
+
+func TestCancelledMintIsNotBackedOff(t *testing.T) {
+	m, s, release := blockedMinter(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	failed := make(chan error)
+	go func() {
+		_, err := m.Token(ctx)
+		failed <- err
+	}()
+	<-s.arrived
+	cancel()
+	if err := <-failed; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled mint err = %v, want context.Canceled", err)
+	}
+	release()
+	if got, err := m.Token(context.Background()); err != nil || got != "ghs_2" {
+		t.Errorf("next token = %q err=%v, want ghs_2 minted at once", got, err)
 	}
 }

@@ -15,7 +15,7 @@ database change.
 
 | Path | |
 |---|---|
-| `cmd/fonderie` | `main`: the `serve` (scheduler, Task observer, tick loop, HTTP) and `migrate` subcommands |
+| `cmd/fonderie` | `main`: the `serve` (scheduler, Task observer, tick loop, branch-head reconcile ticker, HTTP) and `migrate` subcommands |
 | `internal/config` | configuration from `FONDERIE_*` environment variables |
 | `internal/catalog` | the image catalogue (`helm/kelos` `catalog.json`), typed and validated; `testdata/catalog.json` is a real rendered one |
 | `internal/store` | Postgres store (pgx), embedded migrations in `migrations/NNNN_<name>.sql` |

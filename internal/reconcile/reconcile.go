@@ -1,9 +1,11 @@
 // Package reconcile is fonderie's reconcile ticker: at start and every
 // FONDERIE_RECONCILE_INTERVAL it reads the head of every onPush branch of
 // every coalescing image through GitHub and queues it as a branch-head
-// build unless the key already has it pending, running or last built. It
-// catches what a lost push delivery missed, and the head that moved while
-// a build ran.
+// build unless the key already has it pending, running, last built or
+// cancelled, or has a pending build of the branch (queue.SubmitNewHead).
+// It catches what a lost push delivery missed, and the head that moved
+// while a build ran. It does not apply onPush.filePatterns: every new head
+// is built.
 package reconcile
 
 import (

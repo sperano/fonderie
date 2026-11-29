@@ -10,12 +10,13 @@ import (
 )
 
 // OutcomeKnown: SubmitNewHead found the request's SHA already pending,
-// running or last built for its key; nothing was queued.
+// running, last built or cancelled for its key, or a pending branch-head
+// row of the request's branch; nothing was queued.
 const OutcomeKnown Outcome = "known"
 
 // LastBuilt returns the key's latest finished build that needs no
-// rebuild (store.BuiltStates: succeeded, already pinned, superseded);
-// found is false when the key has none.
+// rebuild (store.BuiltStates: succeeded, superseded); found is false when
+// the key has none.
 func (s *Scheduler) LastBuilt(ctx context.Context, image, environment string) (b store.Build, found bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -23,7 +24,11 @@ func (s *Scheduler) LastBuilt(ctx context.Context, image, environment string) (b
 }
 
 func (s *Scheduler) lastBuilt(ctx context.Context, image, environment string) (store.Build, bool, error) {
-	b, err := s.store.LastBuilt(ctx, image, environment)
+	return foundRow(s.store.LastBuilt(ctx, image, environment))
+}
+
+// foundRow turns store.ErrNotFound into found false.
+func foundRow(b store.Build, err error) (store.Build, bool, error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return store.Build{}, false, nil
@@ -34,37 +39,63 @@ func (s *Scheduler) lastBuilt(ctx context.Context, image, environment string) (s
 }
 
 // SubmitNewHead is Submit for a branch-head request the reconcile ticker
-// makes: unless its key already has a pending or running row of r.SHA, or
-// its last built build (LastBuilt) is of r.SHA, in which case it returns
+// makes, unless knownHead finds the head known, in which case it returns
 // that row with OutcomeKnown. The check and the submit hold the mutex
 // together, so a build finishing in between cannot be missed.
 func (s *Scheduler) SubmitNewHead(ctx context.Context, r Request) (store.Build, Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	known, found, err := s.knownHead(ctx, key{r.Image, r.Environment}, r.SHA)
+	known, found, err := s.knownHead(ctx, r)
 	if err != nil || found {
 		return known, OutcomeKnown, err
 	}
 	return s.submit(ctx, r)
 }
 
-// knownHead finds a pending or running row of k with sha, else k's last
-// built build when it is of sha.
-func (s *Scheduler) knownHead(ctx context.Context, k key, sha string) (store.Build, bool, error) {
+// knownHead finds, for r's key, a pending or running row of r.SHA, a
+// pending branch-head row of r.Branch, the last built build when it is of
+// r.SHA, else the latest cancelled build of r.SHA. A pending row of the
+// branch is left alone whatever its SHA: the reconcile read the head
+// before taking the lock, and merging it could undo a newer push; the
+// next round queues the head once that row is built. A cancelled SHA
+// stays cancelled until the branch moves.
+func (s *Scheduler) knownHead(ctx context.Context, r Request) (store.Build, bool, error) {
+	k := key{r.Image, r.Environment}
+	b, found, err := s.activeHead(ctx, k, r.Branch, r.SHA)
+	if err != nil || found {
+		return b, found, err
+	}
+	last, found, err := s.lastBuilt(ctx, k.image, k.environment)
+	if err != nil {
+		return store.Build{}, false, err
+	}
+	if found && last.SHA == r.SHA {
+		return last, true, nil
+	}
+	return foundRow(s.store.FindCancelled(ctx, k.image, k.environment, r.SHA))
+}
+
+// activeHead finds k's pending or running row of sha, else its pending
+// branch-head row of branch.
+func (s *Scheduler) activeHead(ctx context.Context, k key, branch, sha string) (store.Build, bool, error) {
 	active, err := s.store.ListActive(ctx)
 	if err != nil {
 		return store.Build{}, false, err
 	}
+	var pending *store.Build
 	for _, b := range active {
-		if keyOf(b) == k && b.SHA == sha {
+		switch {
+		case keyOf(b) != k:
+		case b.SHA == sha:
 			return b, true, nil
+		case pending == nil && b.Kind == store.KindBranchHead && b.Branch == branch && isPending(b.State):
+			pending = &b
 		}
 	}
-	last, found, err := s.lastBuilt(ctx, k.image, k.environment)
-	if err != nil || !found || last.SHA != sha {
-		return store.Build{}, false, err
+	if pending != nil {
+		return *pending, true, nil
 	}
-	return last, true, nil
+	return store.Build{}, false, nil
 }
 
 // headIDSHALength is how much of the SHA a branch-head request id keeps;

@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// testKeyBits is the size of the test App key: the smallest Go accepts.
+// testKeyBits is the size of the test App key: GitHub's App keys are
+// 2048 bits.
 const testKeyBits = 2048
 
 // testNow is the tests' fixed time.

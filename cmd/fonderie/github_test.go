@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	// testKeyBits is the smallest RSA key Go accepts.
+	// testKeyBits is the test App key's size: GitHub's App keys are 2048
+	// bits.
 	testKeyBits   = 2048
 	webhookSecret = "serve-test-webhook"
 	puckdbHead    = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
@@ -153,31 +154,17 @@ func TestServeReconcilesAndServesTheWebhook(t *testing.T) {
 	t.Cleanup(api.Close)
 	c := newCluster()
 	close(c.release)
-	listening := make(chan net.Addr, 1)
-	d := deps{kube: func() (dynamic.Interface, error) { return c.fake, nil },
-		listening: func(a net.Addr) { listening <- a }, githubAPI: api.URL}
+	d := deps{kube: func() (dynamic.Interface, error) { return c.fake, nil }, githubAPI: api.URL}
 	dir := t.TempDir()
 	e := serveEnv(dbURL)
 	e[config.EnvAPITokenFile] = writeSecret(t, dir, "token", apiToken)
 	e[config.EnvWebhookSecretFile] = writeSecret(t, dir, "webhook", webhookSecret)
 	e[config.EnvGitHubAppID], e[config.EnvGitHubAppInstallationID] = "12", "34"
 	e[config.EnvGitHubAppPrivateKeyFile] = appKeyFile(t, dir)
-	ctx, cancel := context.WithCancel(context.Background())
-	var stderr bytes.Buffer
-	exited := make(chan int, 1)
-	go func() { exited <- run(ctx, []string{"serve"}, e.get, &stderr, d) }()
-	addr := <-listening
+	addr, stop := startServe(t, e, d)
 	waitForPending(t, addr, puckdbReconcileID, vigieReconcileID)
 	assertPushQueued(t, addr)
-	cancel()
-	select {
-	case code := <-exited:
-		if code != exitOK {
-			t.Fatalf("serve = %d: %s", code, stderr.String())
-		}
-	case <-time.After(waitTimeout):
-		t.Fatal("serve did not stop")
-	}
+	stop()
 	want := []string{
 		"POST /app/installations/34/access_tokens " + "Bearer ",
 		"GET /repos/sperano/puckdb/branches/main Bearer ghs_serve",

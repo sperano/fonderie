@@ -92,3 +92,20 @@ func (s *Store) LastBuilt(ctx context.Context, image, environment string) (Build
 	}
 	return b, err
 }
+
+// FindCancelled returns the key's most recently finished cancelled build
+// of sha (finished_at, then id, descending); ErrNotFound when it has none.
+func (s *Store) FindCancelled(ctx context.Context, image, environment, sha string) (Build, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM builds
+		WHERE image = $1 AND environment = $2 AND sha = $3 AND state = $4
+		ORDER BY finished_at DESC NULLS LAST, id COLLATE "C" DESC LIMIT 1`,
+		image, environment, sha, StateCancelled)
+	if err != nil {
+		return Build{}, err
+	}
+	b, err := pgx.CollectExactlyOneRow(rows, scanBuild)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Build{}, fmt.Errorf("%w: no cancelled build of %s/%s at %s", ErrNotFound, image, environment, sha)
+	}
+	return b, err
+}

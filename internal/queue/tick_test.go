@@ -80,6 +80,8 @@ func TestTickGatesABranchHeadOnItsChecks(t *testing.T) {
 			{Name: "lint", Status: "completed", Conclusion: "success"}}, "failed required checks: test"},
 		{"cancelled and missing", []queue.CheckRun{{Name: "lint", Status: "completed", Conclusion: "cancelled"}},
 			"missing required checks: test"},
+		{"missing before unfinished", []queue.CheckRun{{Name: "test", Status: "in_progress"}},
+			"missing required checks: lint"},
 		{"unfinished before failed", []queue.CheckRun{{Name: "test", Status: "in_progress"},
 			{Name: "lint", Status: "completed", Conclusion: "failure"}}, "unfinished required checks: test"},
 		{"failed, sorted", []queue.CheckRun{{Name: "test", Status: "completed", Conclusion: "failure"},

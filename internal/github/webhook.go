@@ -32,6 +32,9 @@ const (
 	requesterPrefix = "github:"
 	// unknownPusher is the pusher of a payload that names none.
 	unknownPusher = "unknown"
+	// MaxPushCommits is how many commits GitHub lists in a push payload
+	// at most; a push of more leaves the rest out.
+	MaxPushCommits = 2048
 	// zeroSHA is the after of a push that deleted its branch.
 	zeroSHA = "0000000000000000000000000000000000000000"
 )
@@ -139,6 +142,10 @@ func (h *Webhook) enqueue(ctx context.Context, push pushEvent) ([]Enqueued, erro
 	builds := []Enqueued{}
 	if push.Deleted || push.After == zeroSHA || !ValidSHA(push.After) {
 		return builds, nil
+	}
+	if len(push.Commits) >= MaxPushCommits {
+		h.Log.Warn("the push lists GitHub's maximum of commits: files changed only in the commits it left out are not matched",
+			"repository", push.Repository.FullName, "ref", push.Ref, "after", push.After, "commits", len(push.Commits))
 	}
 	branch, _ := push.branch()
 	for _, img := range matchingImages(h.Catalog.Images(), push) {

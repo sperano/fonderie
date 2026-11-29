@@ -56,8 +56,9 @@ as unset. A secret is always a file (a mounted Secret) named by a `*_FILE`
 variable, never a value. `serve` checks every variable at start and exits
 1 listing every problem, each naming its variable; a file a variable names
 must exist and be a non-empty regular file. The catalogue and the Task
-template are then read and validated; the key and token files are read
-per request (below), the other files are not read yet.
+template are then read and validated, and so is the App's private key;
+the dispatch key, API token and webhook secret files are read per request
+(below).
 
 | Variable | Default | |
 |---|---|---|
@@ -68,7 +69,7 @@ per request (below), the other files are not read yet.
 | `FONDERIE_KELOS_NAMESPACE` | `kelos-agents` | namespace of the build Tasks |
 | `FONDERIE_TICK_INTERVAL` | `10s` | period of the scheduler's tick: start the due builds, fail the Tasks past their deadline (a Go duration, positive) |
 | `FONDERIE_DISPATCH_KEY_FILE` | unset | the `image-build` dispatch key (`X-Kelos-Signature-256` of `POST /api/v1/builds`); unset, no signature is accepted |
-| `FONDERIE_WEBHOOK_SECRET_FILE` | unset | the GitHub repository webhook secret (`X-Hub-Signature-256` of the `push` deliveries the Kelos webhook proxy mirrors to `POST /webhook/github`); unset, every delivery is refused (403) |
+| `FONDERIE_WEBHOOK_SECRET_FILE` | unset | the GitHub repository webhook secret (`X-Hub-Signature-256` of the `push` deliveries the Kelos webhook proxy mirrors to `POST /webhook/github`); unset, every delivery is refused (403 with a signature, 401 without one) |
 | `FONDERIE_API_TOKEN_FILE` | unset | bearer token of the API (held by vigie); unset, no bearer is accepted |
 | `FONDERIE_GITHUB_APP_ID` | unset | the GitHub App's id (a positive integer) |
 | `FONDERIE_GITHUB_APP_INSTALLATION_ID` | unset | its installation id (a positive integer) |
@@ -98,7 +99,8 @@ installation tokens: it signs an RS256 JWT with the App key and mints a
 token with `POST /app/installations/{id}/access_tokens`, asking
 `{"contents": "read", "checks": "read", "metadata": "read"}`, refusing an
 answer that grants any other permission or level, and mints again 5 min
-before the token expires. A token or a key is never logged. It reads:
+before the token expires; after a failed mint, every read fails with its
+error for 30 s before the next mint. A token or a key is never logged. It reads:
 
 - the check runs of a branch-head build's SHA when its image has
   `onPush.requiredChecks` (`GET /repos/{r}/commits/{sha}/check-runs?per_page=100`,
@@ -122,9 +124,15 @@ proxy).
 queues it as a `branch-head` build (id `reconcile-<first 12 of the
 SHA>-<6 hex>`, `source: reconcile`, `requestedBy: fonderie:reconcile`)
 unless its key already has a queued, waiting or running build of that SHA,
-or its latest `succeeded` (or already pinned) or `superseded` build is of
-that SHA. This replaces `helm/kelos`' `image-build-<image>-reconcile`
-spawners. A failure is logged and retried at the next round.
+a queued or waiting `branch-head` build of that branch (whatever its SHA:
+the head was read before, and merging it could undo a newer push; the
+next round queues the head once that build is done), its latest
+`succeeded` (or already pinned) or `superseded` build is of that SHA, or
+a `cancelled` build of that SHA (a cancel holds until the branch moves).
+`onPush.filePatterns` are not applied: every new head is built (no
+coalescing image of the catalogue has patterns). This replaces
+`helm/kelos`' `image-build-<image>-reconcile` spawners. A failure is
+logged and retried at the next round.
 
 **Push webhook.** `POST /webhook/github`, verified with
 `X-Hub-Signature-256: sha256=<lowercase hex HMAC-SHA256 of the raw body>`
@@ -142,9 +150,12 @@ one. Each is queued as a `branch-head` build of the `after` SHA (id
 `push-<first 12 of after>-<6 hex>`, `source: push`, `requestedBy:
 github:<pusher.name>`); a force push too (the pending build takes the new
 SHA). A deleted branch, a zero `after`, a tag or a push no image matches
-queues nothing. The answer, 202 `{"builds": [{"id", "image",
+queues nothing. GitHub lists at most 2048 commits in a payload: a push
+listing that many is logged as a warning, as the files of the commits
+left out are not matched. The answer, 202 `{"builds": [{"id", "image",
 "environment"}, ...]}` (the build carrying each request), comes once every
-build is stored; 400 for a body that is not a JSON object, 500 `internal
+build is stored; 400 for a body that does not decode as a push payload,
+500 `internal
 error` when the database fails (GitHub may redeliver: the same push gets
 the same ids, and a known id changes nothing).
 

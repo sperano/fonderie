@@ -34,6 +34,9 @@ const (
 	maxMintResponse = 64 << 10
 	// permissionRead is the only access level fonderie asks for or accepts.
 	permissionRead = "read"
+	// MintFailureBackoff is how long a failed mint's error is returned to
+	// every caller before the next mint is tried.
+	MintFailureBackoff = 30 * time.Second
 )
 
 // ReadOnlyPermissions are the permissions asked of every installation
@@ -46,8 +49,10 @@ var ReadOnlyPermissions = map[string]string{
 }
 
 // Tokens mints read-only installation tokens for one App installation and
-// caches the current one. It is safe for concurrent use; one mint runs at
-// a time.
+// caches the current one. It is safe for concurrent use: one mint runs at
+// a time, outside the lock, and the callers waiting for it give up when
+// their own context ends. A failed mint is not retried for
+// MintFailureBackoff.
 type Tokens struct {
 	url    string
 	path   string
@@ -59,6 +64,11 @@ type Tokens struct {
 	mu       sync.Mutex
 	token    string
 	expireAt time.Time
+	// minting is closed when the running mint ends; nil when none runs.
+	minting chan struct{}
+	// mintErr is the last mint's error, returned until retryAt.
+	mintErr error
+	retryAt time.Time
 }
 
 // NewTokens returns the minter of app's tokens from the REST API at apiURL
@@ -72,19 +82,60 @@ func NewTokens(apiURL string, app App, client *http.Client, now func() time.Time
 }
 
 // Token returns the cached installation token, minted again first when
-// it is missing or expires within TokenRefreshMargin.
+// it is missing or expires within TokenRefreshMargin. While another
+// caller mints, it waits for that mint or for ctx; within
+// MintFailureBackoff of a failed mint it returns that mint's error.
 func (m *Tokens) Token(ctx context.Context) (string, error) {
+	for {
+		m.mu.Lock()
+		if token, ok, err := m.cached(); ok {
+			m.mu.Unlock()
+			return token, err
+		}
+		if m.minting == nil {
+			m.minting = make(chan struct{})
+			m.mu.Unlock()
+			return m.mintAndStore(ctx)
+		}
+		wait := m.minting
+		m.mu.Unlock()
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+}
+
+// cached is the fresh token, or the error of a mint failed within
+// MintFailureBackoff; ok is false when neither applies. m.mu is held.
+func (m *Tokens) cached() (token string, ok bool, err error) {
+	now := m.now()
+	switch {
+	case m.token != "" && now.Add(TokenRefreshMargin).Before(m.expireAt):
+		return m.token, true, nil
+	case m.mintErr != nil && now.Before(m.retryAt):
+		return "", true, m.mintErr
+	}
+	return "", false, nil
+}
+
+// mintAndStore runs the mint Token started, stores its token or its
+// error, and wakes the waiters. An error caused by ctx ending is not
+// kept: it is this caller's, and a waiter mints again.
+func (m *Tokens) mintAndStore(ctx context.Context) (string, error) {
+	token, expireAt, err := m.mint(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.token != "" && m.now().Add(TokenRefreshMargin).Before(m.expireAt) {
-		return m.token, nil
+	close(m.minting)
+	m.minting = nil
+	switch {
+	case err == nil:
+		m.token, m.expireAt, m.mintErr = token, expireAt, nil
+	case ctx.Err() == nil:
+		m.mintErr, m.retryAt = err, m.now().Add(MintFailureBackoff)
 	}
-	token, expireAt, err := m.mint(ctx)
-	if err != nil {
-		return "", err
-	}
-	m.token, m.expireAt = token, expireAt
-	return token, nil
+	return token, err
 }
 
 type mintRequest struct {

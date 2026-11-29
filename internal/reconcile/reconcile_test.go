@@ -138,13 +138,22 @@ func TestOnceLeavesAKnownHeadAlone(t *testing.T) {
 	built.ID, built.State, built.FinishedAt = "done1", store.StateSucceeded, &t0
 	pending := running
 	pending.ID, pending.State, pending.StartedAt = "push1", store.StateQueued, nil
+	pendingOther := pending
+	pendingOther.SHA, pendingOther.Ref = shaB, shaB
+	cancelled := built
+	cancelled.State = store.StateCancelled
 	for _, tc := range []struct {
 		name string
 		row  store.Build
-	}{{"pending", pending}, {"running", running}, {"last built", built}} {
+	}{{"pending", pending}, {"running", running}, {"last built", built},
+		{"pending at another sha", pendingOther}, {"cancelled", cancelled}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			if err := h.store.Insert(context.Background(), tc.row); err != nil {
+				t.Fatal(err)
+			}
+			before, err := h.store.FindRequest(context.Background(), tc.row.ID)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if err := h.r.Once(context.Background()); err != nil {
@@ -152,6 +161,12 @@ func TestOnceLeavesAKnownHeadAlone(t *testing.T) {
 			}
 			if _, err := h.sched.Get(context.Background(), puckdbA); !errors.Is(err, store.ErrNotFound) {
 				t.Fatalf("Get(%s) = %v, want not found: the head is %s", puckdbA, err, tc.name)
+			}
+			if b, err := h.store.FindRequest(context.Background(), tc.row.ID); err != nil || !reflect.DeepEqual(b, before) {
+				t.Fatalf("row %s = %+v, %v; want it unchanged", tc.row.ID, b, err)
+			}
+			if _, err := h.sched.Get(context.Background(), vigieA); err != nil {
+				t.Fatalf("Get(%s) = %v: vigie's unknown head was not queued", vigieA, err)
 			}
 		})
 	}
@@ -206,19 +221,30 @@ func TestRunReconcilesAtStartThenOnEveryTick(t *testing.T) {
 		t.Fatalf("after the start round: active = %q, want [%s]", got, puckdbA)
 	}
 	tick <- t0 // the first tick's round is over
+	finish(t, h, puckdbA)
 	h.heads.set("sperano/puckdb main", shaB)
 	tick <- t0 // starts a round that reads B
 	tick <- t0 // that round is over
 	cancel()
 	<-done
-	if got := h.activeIDs(t); !reflect.DeepEqual(got, []string{puckdbA}) {
-		t.Fatalf("after the ticks: active = %q, want [%s] (B merged into it)", got, puckdbA)
-	}
-	if b, err := h.sched.Get(context.Background(), puckdbB); err != nil || b.ID != puckdbA || b.SHA != shaB {
-		t.Fatalf("Get(%s) = %s at %s, %v; want %s, pending at B", puckdbB, b.ID, b.SHA, err, puckdbA)
+	if got := h.activeIDs(t); !reflect.DeepEqual(got, []string{puckdbB}) {
+		t.Fatalf("after the ticks: active = %q, want [%s]", got, puckdbB)
 	}
 	if !bytes.Contains(h.logs.Bytes(), []byte(`"err":"vigie main: github down"`)) {
 		t.Fatalf("logs %s do not name the failing branch", h.logs.String())
+	}
+}
+
+// finish marks the build id succeeded at t0.
+func finish(t *testing.T, h *harness, id string) {
+	t.Helper()
+	b, err := h.store.FindRequest(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.State, b.FinishedAt = store.StateSucceeded, &t0
+	if err := h.store.Update(context.Background(), b); err != nil {
+		t.Fatal(err)
 	}
 }
 
