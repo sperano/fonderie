@@ -58,11 +58,37 @@ components:
     State:
       type: string
       enum: [queued, waiting, running, succeeded, failed, superseded, deferred, cancelled]
+    Builder:
+      type: object
+      required: [platform, address, state, workers, checkedAt, since]
+      properties:
+        platform: {type: string, enum: [linux/amd64, linux/arm64]}
+        address: {type: string, description: 'tcp://host:port'}
+        state:
+          type: string
+          enum: [healthy, unreachable, refused]
+          description: >-
+            healthy: ListWorkers answered; unreachable: the builder did not
+            answer within 10 s (or failed otherwise); refused: the TLS
+            handshake or the certificate was rejected
+        workers: {type: integer, minimum: 0, description: 0 unless healthy}
+        checkedAt: {type: string, format: date-time, description: when the latest probe started}
+        since: {type: string, format: date-time, description: when the current state began}
+        error: {type: string, description: the probe's error; absent when healthy}
+    Builders:
+      type: array
+      description: >-
+        the latest probe of every builder, sorted by platform; empty until
+        the first probes end
+      items: {$ref: '#/components/schemas/Builder'}
     Snapshot:
       type: object
       required: [generatedAt, queues]
       properties:
         generatedAt: {type: string, format: date-time}
+        builders:
+          allOf: [{$ref: '#/components/schemas/Builders'}]
+          description: absent when the builder probes are off
         queues:
           type: array
           description: every catalogued key, idle or not, by image then environment
@@ -225,14 +251,39 @@ paths:
               schema: {$ref: '#/components/schemas/Snapshot'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/builders:
+    get:
+      summary: the builders' health
+      description: >-
+        The BuildKit builders' latest probes (an mTLS ListWorkers every
+        FONDERIE_BUILDER_PROBE_INTERVAL). Informational: scheduling ignores
+        them.
+      security: [{bearer: []}]
+      responses:
+        '200':
+          description: the builders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generatedAt, builders]
+                properties:
+                  generatedAt: {type: string, format: date-time}
+                  builders: {$ref: '#/components/schemas/Builders'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404':
+          description: the builder probes are off (`builder probes not configured`)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /api/v1/events:
     get:
       summary: the queues as a server-sent event stream
       description: >-
         Every event is `event: snapshot` whose `data` is a Snapshot on one
-        line: one at connect, one after each change of the builds (changes
-        made while the client is slow fold into one event), and a
-        `: keepalive` comment every 15 s. The stream ends when the server
+        line: one at connect, one after each change of the builds or of a
+        builder's state (changes made while the client is slow fold into
+        one event), and a `: keepalive` comment every 15 s. The stream ends when the server
         shuts down.
       security: [{bearer: []}]
       responses:

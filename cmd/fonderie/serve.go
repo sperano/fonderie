@@ -12,6 +12,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 
+	"github.com/sperano/fonderie/internal/builders"
 	"github.com/sperano/fonderie/internal/catalog"
 	"github.com/sperano/fonderie/internal/config"
 	"github.com/sperano/fonderie/internal/github"
@@ -49,13 +50,15 @@ func (systemClock) Now() time.Time { return time.Now() }
 // service is a started serve: the scheduler, its Task client and
 // observer, and the GitHub reader (nil without an App).
 type service struct {
-	cfg     config.Config
-	log     *slog.Logger
-	cat     *catalog.Catalog
-	tasks   *kelos.Client
-	sched   *queue.Scheduler
-	obs     *kelos.Observer
-	heads   *github.Heads
+	cfg   config.Config
+	log   *slog.Logger
+	cat   *catalog.Catalog
+	tasks *kelos.Client
+	sched *queue.Scheduler
+	obs   *kelos.Observer
+	heads *github.Heads
+	// probes is nil when the builder probes are off.
+	probes  *builders.Monitor
 	clock   queue.Clock
 	started atomic.Bool
 }
@@ -97,15 +100,22 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 		heads: heads, clock: systemClock{}}
 	svc.sched = queue.New(s, svc.tasks, queueHeads(heads), cat, svc.clock)
 	svc.obs = svc.tasks.NewObserver(svc.sched, svc.clock, log)
+	if cfg.BuilderProbesEnabled() {
+		svc.probes = builders.NewMonitor(cfg.BuildKitServers, builders.NewClientProber(cfg.BuildKitCertDir, log), svc.clock, log)
+	}
 	log.Info("serving", "listen", ln.Addr().String())
 	if d.listening != nil {
 		d.listening(ln.Addr())
 	}
-	srv := server.New(server.Options{
+	opts := server.Options{
 		DB: s, Started: svc.started.Load, Scheduler: svc.sched, Catalog: cat,
 		DispatchKeyFile: cfg.DispatchKeyFile, APITokenFile: cfg.APITokenFile, Log: log,
 		Webhook: svc.webhook(),
-	})
+	}
+	if svc.probes != nil { // never a nil *Monitor in the interface
+		opts.Builders = svc.probes
+	}
+	srv := server.New(opts)
 	if err := svc.run(ctx, srv, ln); err != nil {
 		return err
 	}
@@ -113,11 +123,33 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	return nil
 }
 
-// run serves HTTP while it schedules (runBoth): on ctx done it stops the
-// tick loop, then the observer, then the HTTP server; serve closes the
-// store last.
+// run serves HTTP while it schedules (runBoth) and probes the builders: on
+// ctx done it stops the tick loop, then the observer, then the HTTP
+// server, then the probes; serve closes the store last.
 func (svc *service) run(ctx context.Context, srv *server.Server, ln net.Listener) error {
+	probeCtx, stopProbes := context.WithCancel(ctx)
+	probed := make(chan struct{})
+	go func() {
+		defer close(probed)
+		svc.probeLoop(probeCtx)
+	}()
+	defer func() {
+		stopProbes()
+		<-probed
+	}()
 	return runBoth(ctx, func(ctx context.Context) error { return srv.Serve(ctx, ln) }, svc.schedule)
+}
+
+// probeLoop probes the builders at once and every probe interval until
+// ctx is done; without probes it logs that they are off and returns.
+func (svc *service) probeLoop(ctx context.Context) {
+	if svc.probes == nil {
+		svc.log.Info("builder probes are off: no BuildKit servers are configured")
+		return
+	}
+	ticker := time.NewTicker(svc.cfg.BuilderProbeInterval)
+	defer ticker.Stop()
+	svc.probes.Run(ctx, ticker.C)
 }
 
 // runBoth runs serveHTTP and schedule until ctx is done or either one

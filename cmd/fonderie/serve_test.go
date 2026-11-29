@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -26,6 +27,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sperano/fonderie/internal/builders/builderstest"
 	"github.com/sperano/fonderie/internal/config"
 	"github.com/sperano/fonderie/internal/kelos"
 	"github.com/sperano/fonderie/internal/queue"
@@ -41,6 +43,8 @@ const (
 	testTick = "10ms"
 	// waitTimeout bounds a wait for something the test caused.
 	waitTimeout = 10 * time.Second
+	// maxEventBytes bounds one line of the event stream the test reads.
+	maxEventBytes = 1 << 20
 )
 
 var errNoKube = errors.New("no cluster in this test")
@@ -248,6 +252,9 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	if !strings.Contains(stderr, `"msg":"branch-head reconcile is off: no GitHub App is configured"`) {
 		t.Fatalf("serve without an App did not log the reconcile off: %s", stderr)
 	}
+	if !strings.Contains(stderr, `"msg":"builder probes are off: no BuildKit servers are configured"`) {
+		t.Fatalf("serve without BuildKit servers did not log the probes off: %s", stderr)
+	}
 	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "image-build-gordon-lost1")
 	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1-622925f9")
 	// The observer's list (from resourceVersion 0) came before Recover's.
@@ -256,6 +263,87 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	if len(c.lists) < 2 || c.lists[0] != "0" || c.lists[1] != "" {
 		t.Fatalf("list resourceVersions = %q, want the observer's \"0\" then Recover's \"\"", c.lists)
 	}
+}
+
+// TestServeProbesTheBuilders runs serve with a builder on a closed port:
+// the stream's snapshots then GET /api/v1/builders show it unreachable,
+// probed by the real client.
+func TestServeProbesTheBuilders(t *testing.T) {
+	_, dbURL := storetest.Open(t)
+	c := newCluster()
+	close(c.release)
+	d := deps{kube: func() (dynamic.Interface, error) { return c.fake, nil }}
+	e := serveEnv(dbURL)
+	e[config.EnvAPITokenFile] = writeSecret(t, t.TempDir(), "token", apiToken)
+	address := "tcp://" + closedPort(t)
+	e[config.EnvBuildKitServers] = `{"linux/amd64": "` + address + `"}`
+	e[config.EnvBuildKitCertDir] = builderstest.WriteClientCerts(t)
+	addr, _ := startServe(t, e, d)
+	waitForBuilderEvent(t, addr)
+	req, _ := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/v1/builders", nil)
+	req.Header.Set("Authorization", "Bearer "+apiToken)
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Builders []struct{ Platform, Address, State, Error string }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || len(body.Builders) != 1 {
+		t.Fatalf("GET builders = %d %+v, want 200 and one builder", resp.StatusCode, body)
+	}
+	b := body.Builders[0]
+	if b.Platform != "linux/amd64" || b.Address != address || b.State != "unreachable" ||
+		!strings.Contains(b.Error, "connection refused") {
+		t.Fatalf("builder = %+v, want linux/amd64 %s unreachable on connection refused", b, address)
+	}
+}
+
+// closedPort is a local host:port nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// waitForBuilderEvent reads the event stream until a snapshot shows a
+// builder, which comes once the first probes end.
+func waitForBuilderEvent(t *testing.T, addr net.Addr) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, "http://"+addr.String()+"/api/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+apiToken)
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	lines := bufio.NewScanner(resp.Body)
+	lines.Buffer(nil, maxEventBytes)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data: ")
+		if !ok {
+			continue
+		}
+		var snap struct{ Builders []json.RawMessage }
+		if err := json.Unmarshal([]byte(data), &snap); err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Builders) > 0 {
+			return
+		}
+	}
+	t.Fatalf("the stream ended without a builder: %v", lines.Err())
 }
 
 // startServe runs serve on e and d in the background and returns its

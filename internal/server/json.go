@@ -67,9 +67,12 @@ type queueJSON struct {
 }
 
 // snapshotJSON is GET /api/v1/queues and every event of the stream.
+// Builders is nil, and left out, when the probes are off; [] before the
+// first probes end.
 type snapshotJSON struct {
-	GeneratedAt time.Time   `json:"generatedAt"`
-	Queues      []queueJSON `json:"queues"`
+	GeneratedAt time.Time     `json:"generatedAt"`
+	Queues      []queueJSON   `json:"queues"`
+	Builders    []builderJSON `json:"builders,omitzero"`
 }
 
 func toSnapshotJSON(queues []queue.Queue, now time.Time) snapshotJSON {
