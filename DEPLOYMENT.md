@@ -38,6 +38,8 @@ Task is gone is failed, `task lost`), retrying every
 `FONDERIE_TICK_INTERVAL` while the Kubernetes API or the database refuses;
 only then does `/readyz` answer 200. It then ticks, and runs the branch-head
 reconcile (below) once at once and every `FONDERIE_RECONCILE_INTERVAL`.
+From the start, beside all this, it probes the builders ("Builder
+probes", below), when configured.
 
 ## Ports and probes
 
@@ -83,9 +85,7 @@ the dispatch key, API token and webhook secret files are read per request
 together (probes on) or both left unset (probes off); one without the other
 is a start-up error naming the missing one.
 
-This release uses every variable above but the three `FONDERIE_BUILDKIT_*`
-/ `FONDERIE_BUILDER_PROBE_INTERVAL` ones, which are already parsed and
-validated so the chart can be written against this contract. The key,
+The key,
 token and webhook secret files are read again at every request, their
 content trimmed of surrounding whitespace, so a rotated Secret applies
 without a restart; a file that becomes unreadable is logged and matches
@@ -163,6 +163,38 @@ The 6 hex digits ending both ids are the start of the SHA-256 of
 `<image>\0<environment>`: one push may build several images, and ids are
 unique across keys.
 
+## Builder probes
+
+With `FONDERIE_BUILDKIT_SERVERS` and `FONDERIE_BUILDKIT_CERT_DIR` set,
+`serve` probes every BuildKit server at start, then every
+`FONDERIE_BUILDER_PROBE_INTERVAL`, all in parallel, each bounded to 10 s:
+it connects over mTLS, verifying the server against `ca.crt` under the
+name of the address's host (the runner's `servername=`), presenting
+`tls.crt` / `tls.key`, calls `ListWorkers`, and closes the connection.
+This is what the runner's `docker buildx inspect --bootstrap` does.
+
+The certificate directory is the `publish` pool client Secret of
+Hollingsworth's `helm/buildkit` (`pools.publish.clients` holding
+`fonderie`, mirrored into fonderie's namespace), mounted whole: keys
+`ca.crt` (the pool CA), `tls.crt` and `tls.key` (fonderie's client
+certificate). BuildKit has no authorization, so the certificate could run
+builds: fonderie uses it for `ListWorkers` only. Network: the pods need
+egress to each server's port (`1234`), and the `buildkit` network policy
+must admit them.
+
+Each builder is then `healthy` (`ListWorkers` answered), `refused` (the
+TLS handshake or the certificate was rejected: an `x509` or `tls:` error,
+gRPC `Unauthenticated` or `PermissionDenied`) or `unreachable` (no answer
+within 10 s, a dial failure, gRPC `Unavailable`, or any other error).
+Every change of a builder's state is logged (`builder linux/arm64:
+healthy -> unreachable: <error>`, at warning level unless the new state is
+`healthy`); the certificate never is. The results are kept in memory only:
+a restart re-probes at start. They are shown in the snapshot and by `GET
+/api/v1/builders` (below) and change nothing else: a build whose builder
+is down still starts, and the runner's bootstrap fails or defers it, and
+`/readyz` ignores them. Without the two variables the probes are off
+(logged at start).
+
 ## API
 
 REST and JSON under `/api/v1`, plus one server-sent event stream; no HTML,
@@ -196,6 +228,7 @@ A `POST` with a valid bearer is accepted whatever its signature header.
 | `GET /api/v1/builds/{id}` | bearer | 200 and the build (also found by an id a branch-head build merged); 404 `{"error": "build not found"}` |
 | `DELETE /api/v1/builds/{id}` | bearer | cancels a queued, waiting or running build (a running one has its Task deleted first): 200 and the build; 404; 409 `{"error": "not cancellable", "state": "<state>"}` for a finished one; 400 `{"problems": [...]}` for a bad `X-Fonderie-Actor` |
 | `GET /api/v1/queues` | bearer | 200 and the snapshot |
+| `GET /api/v1/builders` | bearer | 200 `{"generatedAt", "builders": [<builder>, ...]}` (below); 404 `{"error": "builder probes not configured"}` when the probes are off |
 | `GET /api/v1/events` | bearer | the event stream; 503 `{"error": "too many event streams"}` past 64 open streams, `{"error": "shutting down"}` once the shutdown started |
 | `GET /healthz`, `GET /readyz` | none | the probes (above), `text/plain` |
 | `POST /webhook/github` | webhook signature | GitHub push deliveries ("GitHub", above) |
@@ -240,7 +273,23 @@ sorted by image then environment:
    "running": <build or null>, "pending": [<build>, ...], "finished": [<build>, ...]}]}
 ```
 
-`pending` is in start order; `finished` the last 10, newest first.
+`pending` is in start order; `finished` the last 10, newest first. With
+the builder probes on, the snapshot also has `"builders": [<builder>, ...]`
+(absent when they are off).
+
+A builder, as the snapshot and `GET /api/v1/builders` list them, sorted by
+platform (an empty list until the first probes end):
+
+```json
+{"platform": "linux/arm64", "address": "tcp://buildkit-publish-arm64.buildkit.svc:1234",
+ "state": "unreachable", "workers": 0, "checkedAt": "...", "since": "...",
+ "error": "..."}
+```
+
+`state` is `healthy`, `unreachable` or `refused`; `workers` the number
+`ListWorkers` returned (0 unless `healthy`); `checkedAt` when the latest
+probe started; `since` when the current state began (kept while the state
+holds); `error` the probe's error, absent when `healthy`.
 
 ### Event stream
 
@@ -254,7 +303,8 @@ data: <the snapshot JSON, one line>
 ```
 
 one at connect and one after every change of the builds (a submit, a
-start, an end, a retry, a cancel). A client slower than the changes gets
+start, an end, a retry, a cancel) or of a builder's state (not after a
+probe that changes none). A client slower than the changes gets
 the latest snapshot, not a backlog: changes made while one event is
 pending fold into it. The open streams share their reads of the queues:
 one change costs at most two reads, whatever the number of streams, and a

@@ -1,6 +1,6 @@
 // Package server is fonderie's HTTP server: the probes (GET /healthz, GET
 // /readyz) and the API under /api/v1 (submit, get and cancel builds, list
-// the queues, and the SSE stream of them). DEPLOYMENT.md's "API" section and
+// the queues and the builders' health, and the SSE stream of them). DEPLOYMENT.md's "API" section and
 // docs/openapi.yaml describe every route.
 package server
 
@@ -77,6 +77,10 @@ type Options struct {
 	// Webhook serves POST /webhook/github (*github.Webhook); nil answers
 	// 404.
 	Webhook http.Handler
+	// Builders is the builder probes (*builders.Monitor); nil when they
+	// are off: the snapshot has no builders and GET /api/v1/builders
+	// answers 404. Leave it unset rather than a nil *builders.Monitor.
+	Builders Builders
 }
 
 // Server serves the probes and the API.
@@ -136,6 +140,7 @@ var routes = []route{
 	{http.MethodDelete, "/api/v1/builds/{id}", func(s *Server) http.HandlerFunc { return s.bearer(s.cancel) }},
 	{http.MethodGet, "/api/v1/queues", func(s *Server) http.HandlerFunc { return s.bearer(s.queues) }},
 	{http.MethodGet, "/api/v1/events", func(s *Server) http.HandlerFunc { return s.bearer(s.events) }},
+	{http.MethodGet, "/api/v1/builders", func(s *Server) http.HandlerFunc { return s.bearer(s.builders) }},
 	// The webhook checks its own signature (X-Hub-Signature-256).
 	{http.MethodPost, "/webhook/github", func(s *Server) http.HandlerFunc { return s.webhook }},
 }

@@ -20,10 +20,11 @@ const (
 )
 
 // events streams a snapshot event at connect and after every change of the
-// queues, and a keepalive comment every KeepaliveInterval, until the client
-// leaves, a write or a snapshot fails, or the server shuts down. A slow
-// client gets the latest snapshot, never a backlog: the scheduler holds
-// one pending signal per subscriber.
+// queues or of a builder's state, and a keepalive comment every
+// KeepaliveInterval, until the client leaves, a write or a snapshot fails,
+// or the server shuts down. A slow client gets the latest snapshot, never
+// a backlog: the scheduler and the monitor hold one pending signal per
+// subscriber.
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if err := s.streams.enter(); err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -33,6 +34,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	// Subscribed before the first snapshot, so no change falls between.
 	changed, unsubscribe := s.opts.Scheduler.Subscribe()
 	defer unsubscribe()
+	buildersChanged, unsubscribeBuilders := s.subscribeBuilders()
+	defer unsubscribeBuilders()
 	snap, err := s.snapshot(r)
 	if err != nil {
 		s.internalError(w, "reading the queues failed", err)
@@ -55,9 +58,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		case <-s.streams.closing:
 			return
 		case <-changed:
-			if snap, err = s.snapshot(r); err == nil {
-				err = stream.snapshot(snap)
-			}
+			err = s.resend(r, stream)
+		case <-buildersChanged:
+			err = s.resend(r, stream)
 		case <-keepalive:
 			err = stream.write([]byte(keepaliveFrame))
 		}
@@ -65,6 +68,15 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Err() == nil {
 		s.opts.Log.Warn("event stream ended", "err", err)
 	}
+}
+
+// resend writes a new snapshot event.
+func (s *Server) resend(r *http.Request, stream frameWriter) error {
+	snap, err := s.snapshot(r)
+	if err != nil {
+		return err
+	}
+	return stream.snapshot(snap)
 }
 
 // frameWriter writes whole SSE frames, each under its own write deadline.

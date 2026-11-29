@@ -203,7 +203,9 @@ func (s *Server) snapshot(r *http.Request) (snapshotJSON, error) {
 	if err != nil {
 		return snapshotJSON{}, err
 	}
-	return toSnapshotJSON(queues, s.opts.Now()), nil
+	snap := toSnapshotJSON(queues, s.opts.Now())
+	snap.Builders = s.buildersList()
+	return snap, nil
 }
 
 // internalError logs err and answers 500 without it: the cause may name
