@@ -14,6 +14,7 @@ import (
 
 	"github.com/sperano/fonderie/internal/catalog"
 	"github.com/sperano/fonderie/internal/config"
+	"github.com/sperano/fonderie/internal/github"
 	"github.com/sperano/fonderie/internal/kelos"
 	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/server"
@@ -27,6 +28,8 @@ type deps struct {
 	kube func() (dynamic.Interface, error)
 	// listening, when set, is told the HTTP address once it listens.
 	listening func(net.Addr)
+	// githubAPI is GitHub's REST API URL; empty is github.APIURL.
+	githubAPI string
 }
 
 // inCluster is the dynamic client of the pod's ServiceAccount.
@@ -43,23 +46,16 @@ type systemClock struct{}
 
 func (systemClock) Now() time.Time { return time.Now() }
 
-// errNoGitHub answers every check-run read until the GitHub client comes
-// (a later release): a build gated on required checks waits with it.
-var errNoGitHub = errors.New("GitHub check runs are not read by this release")
-
-type noHeads struct{}
-
-func (noHeads) Checks(context.Context, string, string) ([]queue.CheckRun, error) {
-	return nil, errNoGitHub
-}
-
-// service is a started serve: the scheduler, its Task client and observer.
+// service is a started serve: the scheduler, its Task client and
+// observer, and the GitHub reader (nil without an App).
 type service struct {
 	cfg     config.Config
 	log     *slog.Logger
+	cat     *catalog.Catalog
 	tasks   *kelos.Client
 	sched   *queue.Scheduler
 	obs     *kelos.Observer
+	heads   *github.Heads
 	clock   queue.Clock
 	started atomic.Bool
 }
@@ -77,6 +73,10 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	if err != nil {
 		return fmt.Errorf("%s: %w", config.EnvTaskTemplateFile, err)
 	}
+	heads, err := gitHubHeads(cfg, d)
+	if err != nil {
+		return err
+	}
 	s, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
@@ -93,8 +93,9 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	if err != nil {
 		return err
 	}
-	svc := &service{cfg: cfg, log: log, tasks: kelos.New(dyn, cfg.KelosNamespace, tmpl), clock: systemClock{}}
-	svc.sched = queue.New(s, svc.tasks, noHeads{}, cat, svc.clock)
+	svc := &service{cfg: cfg, log: log, cat: cat, tasks: kelos.New(dyn, cfg.KelosNamespace, tmpl),
+		heads: heads, clock: systemClock{}}
+	svc.sched = queue.New(s, svc.tasks, queueHeads(heads), cat, svc.clock)
 	svc.obs = svc.tasks.NewObserver(svc.sched, svc.clock, log)
 	log.Info("serving", "listen", ln.Addr().String())
 	if d.listening != nil {
@@ -103,6 +104,7 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	srv := server.New(server.Options{
 		DB: s, Started: svc.started.Load, Scheduler: svc.sched, Catalog: cat,
 		DispatchKeyFile: cfg.DispatchKeyFile, APITokenFile: cfg.APITokenFile, Log: log,
+		Webhook: svc.webhook(),
 	})
 	if err := svc.run(ctx, srv, ln); err != nil {
 		return err
@@ -140,7 +142,7 @@ func runBoth(ctx context.Context, serveHTTP, schedule func(context.Context) erro
 
 // schedule observes the Tasks, recovers once the observer's cache holds
 // them (so a Task deleted after Recover listed it is seen deleted), then
-// ticks until ctx is done.
+// ticks, and runs the reconcile ticker beside, until ctx is done.
 func (svc *service) schedule(ctx context.Context) error {
 	obsCtx, stopObserver := context.WithCancel(context.WithoutCancel(ctx))
 	observed := make(chan error, 1)
@@ -161,7 +163,13 @@ func (svc *service) schedule(ctx context.Context) error {
 	if !svc.recoverBuilds(ctx) {
 		return nil
 	}
+	reconciled := make(chan struct{})
+	go func() {
+		defer close(reconciled)
+		svc.reconcileLoop(ctx)
+	}()
 	svc.tick(ctx)
+	<-reconciled
 	return nil
 }
 

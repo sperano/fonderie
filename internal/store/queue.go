@@ -69,3 +69,26 @@ func (s *Store) ListRecentFinished(ctx context.Context, perKey int) ([]Build, er
 	}
 	return pgx.CollectRows(rows, scanBuild)
 }
+
+// BuiltStates are the final states of a build whose SHA needs no other
+// build: it was published (or already pinned), or a newer head superseded
+// it.
+var BuiltStates = []State{StateSucceeded, StateSuperseded}
+
+// LastBuilt returns the key's most recently finished build in BuiltStates
+// (finished_at, then id, descending, as ListRecentFinished orders);
+// ErrNotFound when the key has none.
+func (s *Store) LastBuilt(ctx context.Context, image, environment string) (Build, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+buildColumns+` FROM builds
+		WHERE image = $1 AND environment = $2 AND state = ANY($3)
+		ORDER BY finished_at DESC NULLS LAST, id COLLATE "C" DESC LIMIT 1`,
+		image, environment, BuiltStates)
+	if err != nil {
+		return Build{}, err
+	}
+	b, err := pgx.CollectExactlyOneRow(rows, scanBuild)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Build{}, fmt.Errorf("%w: no built build of %s/%s", ErrNotFound, image, environment)
+	}
+	return b, err
+}

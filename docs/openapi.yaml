@@ -21,6 +21,14 @@ components:
         `sha256=` and the lowercase hex HMAC-SHA256 of the raw body under the
         key in FONDERIE_DISPATCH_KEY_FILE (trimmed), as Hollingsworth's
         dispatch_signature.py signs it
+    webhookSignature:
+      type: apiKey
+      in: header
+      name: X-Hub-Signature-256
+      description: >-
+        GitHub's webhook signature: `sha256=` and the lowercase hex
+        HMAC-SHA256 of the raw body under the repository webhook secret in
+        FONDERIE_WEBHOOK_SECRET_FILE (trimmed)
   schemas:
     Build:
       type: object
@@ -240,3 +248,72 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
+  /webhook/github:
+    post:
+      summary: a GitHub delivery, mirrored by the Kelos webhook proxy
+      description: >-
+        Only `X-GitHub-Event: push` is processed: a branch-head build is
+        queued for every catalogued image whose repository, onPush branch
+        and file patterns the push matches (id
+        `push-<12 of after>-<6 hex of the key's hash>`, source `push`,
+        requestedBy `github:<pusher>`). A deleted branch, a zero `after`, a
+        tag or a push no image matches queues nothing. The answer comes
+        once every build is stored.
+      security: [{webhookSignature: []}]
+      parameters:
+        - name: X-GitHub-Event
+          in: header
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        description: GitHub's push payload, at most 1 MiB
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '202':
+          description: >-
+            the builds queued (or already queued) for a push, or
+            `{"ignored": "<event>"}` for another event
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [builds]
+                    properties:
+                      builds:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, image, environment]
+                          properties:
+                            id: {type: string, description: the build that carries the request}
+                            image: {type: string}
+                            environment: {type: string}
+                  - type: object
+                    required: [ignored]
+                    properties:
+                      ignored: {type: string, description: the X-GitHub-Event}
+        '400':
+          description: a push body that is not JSON
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '401':
+          description: no X-Hub-Signature-256
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '403':
+          description: a signature that does not sign the body, or no secret configured
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '413':
+          description: a body over 1 MiB
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '500': {$ref: '#/components/responses/InternalError'}

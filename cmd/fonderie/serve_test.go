@@ -258,6 +258,10 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	case <-time.After(waitTimeout):
 		t.Fatal("serve did not stop")
 	}
+	// Without a GitHub App the reconcile is off, and says so.
+	if !strings.Contains(stderr.String(), `"msg":"branch-head reconcile is off: no GitHub App is configured"`) {
+		t.Fatalf("serve without an App did not log the reconcile off: %s", stderr.String())
+	}
 	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "image-build-gordon-lost1")
 	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1-622925f9")
 	// The observer's list (from resourceVersion 0) came before Recover's.

@@ -74,6 +74,9 @@ type Options struct {
 	Tick func(d time.Duration) (<-chan time.Time, func())
 	// MaxStreams caps the open event streams; zero is DefaultMaxStreams.
 	MaxStreams int
+	// Webhook serves POST /webhook/github (*github.Webhook); nil answers
+	// 404.
+	Webhook http.Handler
 }
 
 // Server serves the probes and the API.
@@ -133,6 +136,8 @@ var routes = []route{
 	{http.MethodDelete, "/api/v1/builds/{id}", func(s *Server) http.HandlerFunc { return s.bearer(s.cancel) }},
 	{http.MethodGet, "/api/v1/queues", func(s *Server) http.HandlerFunc { return s.bearer(s.queues) }},
 	{http.MethodGet, "/api/v1/events", func(s *Server) http.HandlerFunc { return s.bearer(s.events) }},
+	// The webhook checks its own signature (X-Hub-Signature-256).
+	{http.MethodPost, "/webhook/github", func(s *Server) http.HandlerFunc { return s.webhook }},
 }
 
 // Handler routes the server's endpoints, logging every request.
@@ -162,6 +167,14 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeText(w, http.StatusOK, "ok")
+}
+
+func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Webhook == nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.opts.Webhook.ServeHTTP(w, r)
 }
 
 func writeText(w http.ResponseWriter, status int, body string) {

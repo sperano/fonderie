@@ -257,3 +257,27 @@ func TestStoreCallsFailOnADoneContext(t *testing.T) {
 		}
 	})
 }
+
+func TestStoreLastBuilt(t *testing.T) {
+	eachRawStore(t, func(t *testing.T, st queue.Store) {
+		finished := func(id, image string, state store.State, sec int) store.Build {
+			b := row(id, image, state, 0)
+			at := t0.Add(time.Duration(sec) * time.Second)
+			b.FinishedAt = &at
+			return b
+		}
+		mustInsert(t, st, finished("s1", "app", store.StateSucceeded, 1),
+			finished("p2", "app", store.StateSuperseded, 2), finished("p-2", "app", store.StateSuperseded, 2),
+			finished("f3", "app", store.StateFailed, 3), finished("d4", "app", store.StateDeferred, 4),
+			finished("c5", "app", store.StateCancelled, 5), row("r6", "app", store.StateRunning, 6),
+			finished("t9", "tool", store.StateSucceeded, 9))
+		got, err := st.LastBuilt(context.Background(), "app", "prod")
+		if err != nil || got.ID != "p2" {
+			t.Fatalf("LastBuilt = %s, %v; want p2 (newest built, then id descending)", got.ID, err)
+		}
+		_, err = st.LastBuilt(context.Background(), "app", "lab")
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("LastBuilt of an unbuilt key: %v, want ErrNotFound", err)
+		}
+	})
+}

@@ -210,6 +210,8 @@ func TestLoadRefusesInvalidEntries(t *testing.T) {
 		{"required check multiline", onPush(map[string]any{"requiredChecks": []any{"a\nb"}}), "onPush.requiredChecks: every entry must be a non-empty single line"},
 		{"include pattern empty", onPush(map[string]any{"filePatterns": map[string]any{"include": []any{" "}}}), "onPush.filePatterns.include: every entry must be a non-empty single line"},
 		{"exclude pattern empty", onPush(map[string]any{"filePatterns": map[string]any{"exclude": []any{""}}}), "onPush.filePatterns.exclude: every entry must be a non-empty single line"},
+		{"include pattern not a glob", onPush(map[string]any{"filePatterns": map[string]any{"include": []any{"docker/[x"}}}), `onPush.filePatterns.include: "docker/[x" is not a valid glob`},
+		{"exclude pattern not a glob", onPush(map[string]any{"filePatterns": map[string]any{"exclude": []any{"a/{b"}}}), `onPush.filePatterns.exclude: "a/{b" is not a valid glob`},
 		{"quietSeconds negative", onPush(map[string]any{"quietSeconds": -1}), "onPush.quietSeconds -1 is negative"},
 		{"maxWaitSeconds negative", onPush(map[string]any{"maxWaitSeconds": -1}), "onPush.maxWaitSeconds -1 is negative"},
 		{"maxAttempts negative", onPush(map[string]any{"maxAttempts": -1}), "onPush.maxAttempts -1 is negative"},

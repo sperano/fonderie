@@ -169,6 +169,26 @@ func (m *MemStore) ListRecentFinished(ctx context.Context, perKey int) ([]store.
 	return out, nil
 }
 
+// LastBuilt returns the key's latest finished build in store.BuiltStates.
+func (m *MemStore) LastBuilt(ctx context.Context, image, environment string) (store.Build, error) {
+	if err := ctx.Err(); err != nil {
+		return store.Build{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var built []store.Build
+	for _, b := range m.builds {
+		if b.Image == image && b.Environment == environment && slices.Contains(store.BuiltStates, b.State) {
+			built = append(built, b)
+		}
+	}
+	if len(built) == 0 {
+		return store.Build{}, fmt.Errorf("%w: no built build of %s/%s", store.ErrNotFound, image, environment)
+	}
+	slices.SortFunc(built, byKeyNewest)
+	return clone(built[0]), nil
+}
+
 func byCreated(a, b store.Build) int {
 	return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 }
