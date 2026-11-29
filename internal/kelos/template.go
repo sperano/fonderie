@@ -45,7 +45,7 @@ const (
 
 // Task names.
 const (
-	namePrefix = "image-build-"
+	namePrefix = "img-"
 	// maxNameLength is a DNS label's.
 	maxNameLength = 63
 	// hashLength is how many hex digits of nameHash a Task name carries.
@@ -195,7 +195,7 @@ func ref(b store.Build) string {
 	return b.Ref
 }
 
-// TaskName is image-build-<image>-<request id>-<hash>, lowercase, where
+// TaskName is img-<image>-<request id>-<hash>, lowercase, where
 // hash is the first hashLength hex digits of the SHA-256 of the image, the
 // request id and the attempt: image and id may both hold dashes, so the
 // readable part alone can be the same for two builds (app/p1-a2 attempt 1

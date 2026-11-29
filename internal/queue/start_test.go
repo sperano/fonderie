@@ -116,7 +116,7 @@ func TestATaskWhoseNameCannotBeStoredIsStopped(t *testing.T) {
 		stopped []string
 	}{
 		"stopped":     {nil, "disk full", []string{queuetest.TaskName("m1", 1)}},
-		"stop failed": {errors.New("forbidden"), "disk full\nstop image-build-m1-1: forbidden", nil},
+		"stop failed": {errors.New("forbidden"), "disk full\nstop img-m1-1: forbidden", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, fs := failingHarness(t)

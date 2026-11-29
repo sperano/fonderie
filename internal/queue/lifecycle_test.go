@@ -70,7 +70,7 @@ func TestCompletedRefuses(t *testing.T) {
 		}
 		wantErr(t, h.s.Completed(ctx, "nope", queue.Result{Status: queue.StatusSucceeded}), store.ErrNotFound)
 		wantErr(t, h.s.Completed(ctx, "m2", queue.Result{Status: queue.StatusSucceeded}), queue.ErrNotRunning)
-		stale := queue.Result{Status: queue.StatusFailed, TaskName: "image-build-m1-0"}
+		stale := queue.Result{Status: queue.StatusFailed, TaskName: "img-m1-0"}
 		wantErr(t, h.s.Completed(ctx, "m1", stale), queue.ErrNotRunning)
 		wantState(t, h.get(t, "m1"), store.StateRunning, "")
 	})

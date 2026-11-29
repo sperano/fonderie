@@ -208,7 +208,7 @@ func insertBuilds(t *testing.T, s *store.Store) {
 	started := time.Now().Add(-time.Minute)
 	lost := store.Build{ID: "lost1", Image: "gordon", Environment: "hollingsworth", Kind: store.KindManual,
 		Ref: "0123456789abcdef0123456789abcdef01234567", State: store.StateRunning, RequestedBy: "test",
-		Source: store.SourceAPI, StartedAt: &started, TaskName: "image-build-gordon-lost1"}
+		Source: store.SourceAPI, StartedAt: &started, TaskName: "img-gordon-lost1"}
 	queued := lost
 	queued.ID, queued.State, queued.StartedAt, queued.TaskName = "q1", store.StateQueued, nil, ""
 	for _, b := range []store.Build{lost, queued} {
@@ -237,8 +237,8 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	close(c.release)
 	select {
 	case name := <-c.created:
-		if name != "image-build-gordon-q1-622925f9" {
-			t.Fatalf("created %s, want image-build-gordon-q1-622925f9", name)
+		if name != "img-gordon-q1-622925f9" {
+			t.Fatalf("created %s, want img-gordon-q1-622925f9", name)
 		}
 	case <-time.After(waitTimeout):
 		t.Fatal("no Task created")
@@ -255,8 +255,8 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	if !strings.Contains(stderr, `"msg":"builder probes are off: no BuildKit servers are configured"`) {
 		t.Fatalf("serve without BuildKit servers did not log the probes off: %s", stderr)
 	}
-	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "image-build-gordon-lost1")
-	assertBuild(t, s, "q1", store.StateRunning, "", "image-build-gordon-q1-622925f9")
+	assertBuild(t, s, "lost1", store.StateFailed, queue.ReasonTaskLost, "img-gordon-lost1")
+	assertBuild(t, s, "q1", store.StateRunning, "", "img-gordon-q1-622925f9")
 	// The observer's list (from resourceVersion 0) came before Recover's.
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -211,11 +211,11 @@ func TestQueues(t *testing.T) {
 		{"image": "tool", "environment": "lab",
 		 "running": {"id": "r2", "image": "tool", "environment": "lab", "kind": "manual", "ref": "main",
 			"state": "running", "requestedBy": "eric", "source": "api", "attempt": 1,
-			"taskName": "image-build-r2-1", "createdAt": "2026-11-28T12:00:00Z", "startedAt": "2026-11-28T12:00:00Z"},
+			"taskName": "img-r2-1", "createdAt": "2026-11-28T12:00:00Z", "startedAt": "2026-11-28T12:00:00Z"},
 		 "pending": [`+queuedTool("r3")+`],
 		 "finished": [{"id": "r1", "image": "tool", "environment": "lab", "kind": "manual", "ref": "main",
 			"state": "succeeded", "requestedBy": "eric", "source": "api", "attempt": 1,
-			"taskName": "image-build-r1-1", "createdAt": "2026-11-28T12:00:00Z",
+			"taskName": "img-r1-1", "createdAt": "2026-11-28T12:00:00Z",
 			"startedAt": "2026-11-28T12:00:00Z", "finishedAt": "2026-11-28T12:00:00Z"}]},
 		{"image": "web", "environment": "prod", "running": null, "pending": [], "finished": []}]}`)
 }

@@ -259,7 +259,7 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 {"id": "20261128-120000-ab12", "image": "puckdb", "environment": "hollingsworth",
  "kind": "manual", "ref": "main", "branch": "main", "sha": "<40 hex>",
  "state": "running", "reason": "...", "requestedBy": "eric", "source": "api",
- "attempt": 1, "taskName": "image-build-puckdb-...", "createdAt": "...",
+ "attempt": 1, "taskName": "img-puckdb-...", "createdAt": "...",
  "notBefore": "...", "firstSeenAt": "...", "startedAt": "...", "finishedAt": "...",
  "cancelledBy": "...", "mergedIds": ["..."], "result": {"status": "..."}}
 ```
@@ -344,7 +344,7 @@ it plus 10 minutes fits a Go duration), without `metadata.name`,
 
 To each Task fonderie adds only:
 
-- `metadata.name`: `image-build-<image>-<build id>-<hash>`, lowercase,
+- `metadata.name`: `img-<image>-<build id>-<hash>`, lowercase,
   where `<hash>` is the first 8 hex digits of the SHA-256 of
   `<image>\0<build id>\0<attempt>`, so two builds, or two attempts of one,
   never share a name through the dashes their image and id may hold; cut
