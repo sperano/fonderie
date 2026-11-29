@@ -74,7 +74,7 @@ func TestInsertAndGetEveryField(t *testing.T) {
 		ID: "req-42", Image: "puckdb", Environment: "hollingsworth", Kind: store.KindBranchHead,
 		Ref: "main", Branch: "main", SHA: strings.Repeat("a", 40), State: store.StateFailed,
 		RequestedBy: "push", Source: store.SourcePush, NotBefore: at(1), CreatedAt: *at(0),
-		StartedAt: at(2), FinishedAt: at(3), TaskName: "image-build-puckdb-req-42", Attempt: 2,
+		StartedAt: at(2), FinishedAt: at(3), TaskName: "img-puckdb-req-42", Attempt: 2,
 		Result: json.RawMessage(`{"status": "failed"}`), Reason: "build step failed",
 		FirstSeenAt: at(0), MergedIDs: []string{"req-43", "req-44"}, CancelledBy: "eric",
 	}

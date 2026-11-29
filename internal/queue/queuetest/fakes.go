@@ -50,7 +50,7 @@ type Runner struct {
 }
 
 // TaskName is the name the fake gives a build's Task.
-func TaskName(id string, attempt int) string { return fmt.Sprintf("image-build-%s-%d", id, attempt) }
+func TaskName(id string, attempt int) string { return fmt.Sprintf("img-%s-%d", id, attempt) }
 
 // Start records b and returns its Task name, or StartErr. Like the API
 // server, it refuses a context already done; one done while OnStart runs

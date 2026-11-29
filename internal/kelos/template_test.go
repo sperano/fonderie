@@ -219,19 +219,19 @@ func TestTaskName(t *testing.T) {
 		attempt   int
 		want      string
 	}{
-		{"puckdb", "push-0123456789ab", 1, "image-build-puckdb-push-0123456789ab-26fb7bb1"},
+		{"puckdb", "push-0123456789ab", 1, "img-puckdb-push-0123456789ab-26fb7bb1"},
 		// Attempt 0 is attempt 1, as the store counts it.
-		{"puckdb", "push-0123456789ab", 0, "image-build-puckdb-push-0123456789ab-26fb7bb1"},
-		{"puckdb", "push-0123456789ab", 2, "image-build-puckdb-push-0123456789ab-dc77a84d"},
-		{"Gordon", "Req-1", 1, "image-build-gordon-req-1-8c93433a"},
-		// 12 + 11 + 1 + 30 + 9 = 63: the image is cut, the id and hash kept.
+		{"puckdb", "push-0123456789ab", 0, "img-puckdb-push-0123456789ab-26fb7bb1"},
+		{"puckdb", "push-0123456789ab", 2, "img-puckdb-push-0123456789ab-dc77a84d"},
+		{"Gordon", "Req-1", 1, "img-gordon-req-1-8c93433a"},
+		// 4 + 19 + 1 + 30 + 9 = 63: the image is cut, the id and hash kept.
 		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 1,
-			"image-build-abcdefghijk-012345678901234567890123456789-bddcfb3e"},
+			"img-abcdefghijklmnopqrs-012345678901234567890123456789-bddcfb3e"},
 		{"abcdefghijklmnopqrst", "012345678901234567890123456789", 12,
-			"image-build-abcdefghijk-012345678901234567890123456789-a48c04eb"},
+			"img-abcdefghijklmnopqrs-012345678901234567890123456789-a48c04eb"},
 		// A cut landing on a dash drops it.
-		{"abcdefghij-lmnop", "012345678901234567890123456789", 1,
-			"image-build-abcdefghij-012345678901234567890123456789-ff9eb330"},
+		{"abcdefghijklmnopqr-tu", "012345678901234567890123456789", 1,
+			"img-abcdefghijklmnopqr-012345678901234567890123456789-656e3e02"},
 	}
 	for _, c := range cases {
 		got, err := TaskName(store.Build{Image: c.image, ID: c.id, Attempt: c.attempt})
@@ -273,7 +273,7 @@ func TestTaskNameRefusesAnIDLeavingNoRoomForTheImage(t *testing.T) {
 
 func TestTaskNameRefusesANonDNSLabel(t *testing.T) {
 	_, err := TaskName(store.Build{Image: "my_image", ID: "r1", Attempt: 1})
-	if err == nil || err.Error() != `task name "image-build-my_image-r1-9250537d" is not a DNS label` {
+	if err == nil || err.Error() != `task name "img-my_image-r1-9250537d" is not a DNS label` {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -282,7 +282,7 @@ func TestRenderRefusesANonDNSLabel(t *testing.T) {
 	b := sampleBuild()
 	b.Image = "a.b"
 	_, err := loadTestTemplate(t).Render(b)
-	if err == nil || err.Error() != `task name "image-build-a.b-push-0123456789ab-7a794ed9" is not a DNS label` {
+	if err == nil || err.Error() != `task name "img-a.b-push-0123456789ab-7a794ed9" is not a DNS label` {
 		t.Fatalf("err = %v", err)
 	}
 }
