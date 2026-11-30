@@ -63,8 +63,10 @@ func TestTickStartsTheTaskWithoutHoldingTheMutex(t *testing.T) {
 		if during.State != store.StateRunning || during.TaskName != "" {
 			t.Fatalf("during Start: %s %q, want running with no Task yet", during.State, during.TaskName)
 		}
-		if got := h.get(t, "m1"); got.TaskName != queuetest.TaskName("m1", 1) {
-			t.Fatalf("task = %q, want %q", got.TaskName, queuetest.TaskName("m1", 1))
+		got := h.get(t, "m1")
+		if got.TaskName != queuetest.TaskName("m1", 1) || got.TaskUID != queuetest.TaskUID("m1", 1) {
+			t.Fatalf("task = %q uid %q, want %q uid %q", got.TaskName, got.TaskUID,
+				queuetest.TaskName("m1", 1), queuetest.TaskUID("m1", 1))
 		}
 	})
 }

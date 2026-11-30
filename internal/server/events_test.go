@@ -252,3 +252,23 @@ func readFrame(t *testing.T, r *bufio.Reader) string {
 		}
 	}
 }
+
+func TestEventsLinkTheRunningBuildsTask(t *testing.T) {
+	h := runningWithLinks(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := newStreamWriter()
+	done := h.stream(ctx, w)
+	frame := receive(t, w.frames, "connect frame")
+	data, ok := strings.CutPrefix(frame, "event: snapshot\ndata: ")
+	if !ok {
+		t.Fatalf("frame %q is not a snapshot event", frame)
+	}
+	var snap snapshotJSON
+	if err := json.Unmarshal([]byte(data), &snap); err != nil {
+		t.Fatal(err)
+	}
+	wantR1Links(t, "event", toolLabRunning(t, snap))
+	cancel()
+	receive(t, done, "handler return after the client left")
+}

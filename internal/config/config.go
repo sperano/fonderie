@@ -32,6 +32,9 @@ const (
 	EnvBuildKitCertDir         = "FONDERIE_BUILDKIT_CERT_DIR"
 	EnvBuilderProbeInterval    = "FONDERIE_BUILDER_PROBE_INTERVAL"
 	EnvTickInterval            = "FONDERIE_TICK_INTERVAL"
+	EnvLucarneURL              = "FONDERIE_LUCARNE_URL"
+	EnvLucarneCluster          = "FONDERIE_LUCARNE_CLUSTER"
+	EnvSillageURL              = "FONDERIE_SILLAGE_URL"
 )
 
 // The defaults of the optional variables.
@@ -73,6 +76,12 @@ type Config struct {
 	// TickInterval is the period of the scheduler's tick: starting due
 	// builds and failing the Tasks past their deadline.
 	TickInterval time.Duration
+	// LucarneURL and SillageURL are the base URLs of the builds' links,
+	// without a trailing slash; empty turns a link off. LucarneCluster is
+	// set with LucarneURL.
+	LucarneURL     string
+	LucarneCluster string
+	SillageURL     string
 }
 
 // BuilderProbesEnabled reports whether the BuildKit servers are configured.
@@ -112,6 +121,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c.BuilderProbeInterval = interval(getenv, EnvBuilderProbeInterval, DefaultBuilderProbeInterval, note)
 	c.TickInterval = interval(getenv, EnvTickInterval, DefaultTickInterval, note)
 	note(c.loadBuildKit(getenv))
+	note(c.loadLinks(getenv))
 	return c, errors.Join(errs...)
 }
 

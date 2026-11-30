@@ -68,7 +68,7 @@ func TestStoreUpdateWritesTheMutableColumns(t *testing.T) {
 		want.NotBefore, want.StartedAt, want.FinishedAt, want.FirstSeenAt = at(1), at(2), at(3), at(4)
 		want.TaskName, want.Attempt, want.Reason = "task-p1", 3, "bake failed"
 		want.Result, want.MergedIDs = json.RawMessage(`{"status": "failed"}`), []string{"p2", "p3"}
-		want.CancelledBy = "eric"
+		want.CancelledBy, want.TaskUID = "eric", "uid-p1"
 		changed := want
 		changed.Image, changed.RequestedBy, changed.Source = "other", "mallory", store.SourceReconcile
 		changed.CreatedAt = t0.Add(time.Hour)
@@ -85,6 +85,7 @@ func TestStoreUpdateWritesTheMutableColumns(t *testing.T) {
 		cleared := want
 		cleared.MergedIDs, cleared.Result, cleared.NotBefore, cleared.TaskName = nil, nil, nil, ""
 		cleared.Branch, cleared.SHA, cleared.Reason, cleared.CancelledBy = "", "", "", ""
+		cleared.TaskUID = ""
 		cleared.StartedAt, cleared.FinishedAt, cleared.FirstSeenAt = nil, nil, nil
 		if err := st.Update(ctx, cleared); err != nil {
 			t.Fatal(err)

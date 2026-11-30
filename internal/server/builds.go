@@ -80,7 +80,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	if outcome == queue.OutcomeExisting {
 		status = http.StatusOK
 	}
-	writeJSON(w, status, toBuildJSON(b, s.opts.Now()))
+	writeJSON(w, status, toBuildJSON(b, s.opts.Now(), s.opts.Links))
 }
 
 // parseSubmit decodes body and lists every bad field of it; a body that is
@@ -151,7 +151,7 @@ func (s *Server) getBuild(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, "reading a build failed", err)
 	default:
-		writeJSON(w, http.StatusOK, toBuildJSON(b, s.opts.Now()))
+		writeJSON(w, http.StatusOK, toBuildJSON(b, s.opts.Now(), s.opts.Links))
 	}
 }
 
@@ -175,7 +175,7 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internalError(w, "cancelling a build failed", err)
 	default:
-		writeJSON(w, http.StatusOK, toBuildJSON(b, s.opts.Now()))
+		writeJSON(w, http.StatusOK, toBuildJSON(b, s.opts.Now(), s.opts.Links))
 	}
 }
 
@@ -203,7 +203,7 @@ func (s *Server) snapshot(r *http.Request) (snapshotJSON, error) {
 	if err != nil {
 		return snapshotJSON{}, err
 	}
-	snap := toSnapshotJSON(queues, s.opts.Now())
+	snap := toSnapshotJSON(queues, s.opts.Now(), s.opts.Links)
 	snap.Builders = s.buildersList()
 	return snap, nil
 }

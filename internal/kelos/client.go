@@ -44,42 +44,42 @@ func New(dyn dynamic.Interface, namespace string, tmpl *Template) *Client {
 		template: tmpl, stopping: map[string]bool{}}
 }
 
-// Start creates b's Task and returns its name. A Task of that name already
+// Start creates b's Task and returns its name and UID. A Task of that name already
 // there for the same build and attempt (an earlier Start whose answer was
 // lost) is success; one of another build is an error.
-func (c *Client) Start(ctx context.Context, b store.Build) (string, error) {
+func (c *Client) Start(ctx context.Context, b store.Build) (queue.Task, error) {
 	obj, err := c.template.Render(b)
 	if err != nil {
-		return "", err
+		return queue.Task{}, err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, apiCallTimeout)
 	defer cancel()
-	_, err = c.tasks.Create(callCtx, obj, metav1.CreateOptions{})
+	created, err := c.tasks.Create(callCtx, obj, metav1.CreateOptions{})
 	if apierrors.IsAlreadyExists(err) {
 		return c.adopt(ctx, obj)
 	}
 	if err != nil {
-		return "", fmt.Errorf("create task %s: %w", obj.GetName(), err)
+		return queue.Task{}, fmt.Errorf("create task %s: %w", obj.GetName(), err)
 	}
-	return obj.GetName(), nil
+	return queue.Task{Name: obj.GetName(), UID: string(created.GetUID())}, nil
 }
 
 // adopt checks that the existing Task named like want is want's build and
 // attempt.
-func (c *Client) adopt(ctx context.Context, want *unstructured.Unstructured) (string, error) {
+func (c *Client) adopt(ctx context.Context, want *unstructured.Unstructured) (queue.Task, error) {
 	name := want.GetName()
 	ctx, cancel := context.WithTimeout(ctx, apiCallTimeout)
 	defer cancel()
 	got, err := c.tasks.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return "", fmt.Errorf("task %s exists, reading it: %w", name, err)
+		return queue.Task{}, fmt.Errorf("task %s exists, reading it: %w", name, err)
 	}
 	wl, gl := want.GetLabels(), got.GetLabels()
 	if gl[LabelBuild] != wl[LabelBuild] || gl[LabelAttempt] != wl[LabelAttempt] {
-		return "", fmt.Errorf("task %s exists for build %q attempt %q, not %q attempt %q",
+		return queue.Task{}, fmt.Errorf("task %s exists for build %q attempt %q, not %q attempt %q",
 			name, gl[LabelBuild], gl[LabelAttempt], wl[LabelBuild], wl[LabelAttempt])
 	}
-	return name, nil
+	return queue.Task{Name: name, UID: string(got.GetUID())}, nil
 }
 
 // Stop deletes the Task with its Job and pods (propagationPolicy
@@ -132,7 +132,7 @@ func (c *Client) ListOwned(ctx context.Context) ([]queue.TaskRef, error) {
 	var refs []queue.TaskRef
 	for _, t := range list.Items {
 		if id, ok := buildID(&t); ok {
-			refs = append(refs, queue.TaskRef{BuildID: id, TaskName: t.GetName()})
+			refs = append(refs, queue.TaskRef{BuildID: id, TaskName: t.GetName(), TaskUID: string(t.GetUID())})
 		}
 	}
 	return refs, nil

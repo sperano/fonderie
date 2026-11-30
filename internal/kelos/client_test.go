@@ -35,6 +35,20 @@ func newTestClient(t *testing.T, objs ...runtime.Object) (*Client, *dynamicfake.
 	return New(fake, testNamespace, loadTestTemplate(t)), fake
 }
 
+// createdUID is the UID assignUIDs gives a created Task, as the API
+// server would (the fake gives none).
+const createdUID = "6f1c2a9e-0d4b-4e7a-8b3c-5a2d9e7f1b04"
+
+// assignUIDs makes fake give every Task it creates createdUID.
+func assignUIDs(fake *dynamicfake.FakeDynamicClient) {
+	fake.PrependReactor("create", Resource, func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if obj, ok := a.(k8stesting.CreateAction).GetObject().(*unstructured.Unstructured); ok {
+			obj.SetUID(createdUID)
+		}
+		return false, nil, nil
+	})
+}
+
 // ownedTask is a Task of build id with phase, created by fonderie.
 func ownedTask(name, id, phase string) *unstructured.Unstructured {
 	t := endedTask(name, phase, "")
@@ -49,11 +63,11 @@ func getTask(t *testing.T, fake *dynamicfake.FakeDynamicClient, name string) (*u
 
 func TestStartCreatesTheRenderedTask(t *testing.T) {
 	c, fake := newTestClient(t)
-	name, err := c.Start(context.Background(), sampleBuild())
-	if err != nil || name != "img-puckdb-push-0123456789ab-26fb7bb1" {
-		t.Fatalf("Start = %q, %v", name, err)
+	task, err := c.Start(context.Background(), sampleBuild())
+	if err != nil || task.Name != "img-puckdb-push-0123456789ab-26fb7bb1" {
+		t.Fatalf("Start = %+v, %v", task, err)
 	}
-	got, err := getTask(t, fake, name)
+	got, err := getTask(t, fake, task.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,15 +84,27 @@ func TestStartCreatesTheRenderedTask(t *testing.T) {
 	}
 }
 
+func TestStartReturnsTheCreatedTasksUID(t *testing.T) {
+	c, fake := newTestClient(t)
+	assignUIDs(fake)
+	task, err := c.Start(context.Background(), sampleBuild())
+	want := queue.Task{Name: "img-puckdb-push-0123456789ab-26fb7bb1", UID: createdUID}
+	if err != nil || task != want {
+		t.Fatalf("Start = %+v, %v, want %+v", task, err, want)
+	}
+}
+
 func TestStartAdoptsTheSameBuildsTask(t *testing.T) {
-	c, _ := newTestClient(t)
+	c, fake := newTestClient(t)
+	assignUIDs(fake)
 	ctx := context.Background()
 	if _, err := c.Start(ctx, sampleBuild()); err != nil {
 		t.Fatal(err)
 	}
-	name, err := c.Start(ctx, sampleBuild())
-	if err != nil || name != "img-puckdb-push-0123456789ab-26fb7bb1" {
-		t.Fatalf("second Start = %q, %v, want the same name and no error", name, err)
+	task, err := c.Start(ctx, sampleBuild())
+	want := queue.Task{Name: "img-puckdb-push-0123456789ab-26fb7bb1", UID: createdUID}
+	if err != nil || task != want {
+		t.Fatalf("second Start = %+v, %v, want %+v (the existing Task's UID) and no error", task, err, want)
 	}
 }
 
@@ -236,13 +262,15 @@ func TestListOwnedIgnoresUnlabelledTasks(t *testing.T) {
 	foreign.SetLabels(map[string]string{"kelos.spe.quebec/profile": "image-build-runner"})
 	emptyLabel := endedTask("empty", "Running", "")
 	emptyLabel.SetLabels(map[string]string{LabelBuild: ""})
-	c, _ := newTestClient(t, ownedTask("t1", "b1", "Running"), foreign, emptyLabel, ownedTask("t2", "b2", PhaseSucceeded))
+	t1 := ownedTask("t1", "b1", "Running")
+	t1.SetUID("uid-t1")
+	c, _ := newTestClient(t, t1, foreign, emptyLabel, ownedTask("t2", "b2", PhaseSucceeded))
 	got, err := c.ListOwned(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.SortFunc(got, func(a, b queue.TaskRef) int { return strings.Compare(a.TaskName, b.TaskName) })
-	want := []queue.TaskRef{{BuildID: "b1", TaskName: "t1"}, {BuildID: "b2", TaskName: "t2"}}
+	want := []queue.TaskRef{{BuildID: "b1", TaskName: "t1", TaskUID: "uid-t1"}, {BuildID: "b2", TaskName: "t2"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ListOwned = %v, want %v", got, want)
 	}
