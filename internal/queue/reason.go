@@ -16,7 +16,7 @@ const QuietWindowReasonFormat = "quiet window until %s"
 // build in its quiet window), the QuietWindowReasonFormat one. It is
 // computed when shown and never stored, so it ends with the window.
 func ShownReason(b store.Build, now time.Time) string {
-	if b.Reason != "" || b.State != store.StateQueued || b.NotBefore == nil || !b.NotBefore.After(now) {
+	if b.Reason != "" || b.State != store.StateQueued || due(b, now) {
 		return b.Reason
 	}
 	return fmt.Sprintf(QuietWindowReasonFormat, b.NotBefore.UTC().Format(time.RFC3339))
