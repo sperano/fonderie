@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/store"
 )
 
@@ -22,7 +23,7 @@ func TestBuildJSONShowsEveryFieldInUTC(t *testing.T) {
 		CreatedAt: *at(10), NotBefore: at(11), FirstSeenAt: at(9), StartedAt: at(12), FinishedAt: at(13),
 		CancelledBy: "eric", MergedIDs: []string{"h0", "h1"}, Result: json.RawMessage(`{"status":"failed"}`),
 	}
-	got, err := json.Marshal(toBuildJSON(b))
+	got, err := json.Marshal(toBuildJSON(b, *at(14)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,5 +36,16 @@ func TestBuildJSONShowsEveryFieldInUTC(t *testing.T) {
 		"result": {"status": "failed"}}`
 	if !jsonEqual(t, string(got), wantJSON) {
 		t.Fatalf("JSON =\n%s\nwant\n%s", got, wantJSON)
+	}
+}
+
+func TestSnapshotJSONShowsTheQuietWindowOfPendingRows(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	until := now.Add(time.Minute)
+	q := queue.Queue{Image: "web", Environment: "prod",
+		Pending: []store.Build{{ID: "p1", State: store.StateQueued, NotBefore: &until}}}
+	got := toSnapshotJSON([]queue.Queue{q}, now)
+	if r := got.Queues[0].Pending[0].Reason; r != "quiet window until 2026-11-28T12:01:00Z" {
+		t.Fatalf("reason = %q", r)
 	}
 }

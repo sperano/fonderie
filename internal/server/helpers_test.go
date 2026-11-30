@@ -30,12 +30,13 @@ var t0 = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 const (
 	testToken = "api-token-0123456789"
 	testKey   = "dispatch-key"
-	// testCatalog: "tool" built for lab, "web" for prod.
+	// testCatalog: "tool" built for lab, "web" for prod, with push
+	// automation on main and the default quiet window.
 	testCatalog = `{
   "tool": {"repository": "sperano/tool", "environment": "lab", "branches": ["main"],
     "platforms": ["linux/arm64"]},
   "web": {"repository": "sperano/web", "environment": "prod", "branches": ["main"],
-    "platforms": ["linux/amd64"]}
+    "platforms": ["linux/amd64"], "onPush": {"branches": ["main"]}}
 }`
 )
 

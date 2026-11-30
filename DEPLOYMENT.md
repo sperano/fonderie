@@ -266,7 +266,12 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 
 `kind` is `manual` or `branch-head`; `source` `api`, `push` or `reconcile`;
 `state` `queued`, `waiting`, `running`, `succeeded`, `failed`, `superseded`,
-`deferred` or `cancelled`; `result` is the runner's result JSON.
+`deferred` or `cancelled`; `result` is the runner's result JSON. A
+`queued` build with no reason of its own whose `notBefore` is still ahead
+(a branch-head build in its quiet window) shows the reason `quiet window
+until <notBefore>` (RFC 3339 UTC); it is computed when the build is shown,
+so a stream event keeps it until the next event even after the window
+ends.
 
 The snapshot (`GET /api/v1/queues` and every event) has one queue per
 catalogued key, idle or not, and per other key still holding builds,
