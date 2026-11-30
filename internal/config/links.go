@@ -37,8 +37,9 @@ func baseURL(getenv func(string) string, name string) (string, error) {
 		return "", nil
 	}
 	u, err := url.Parse(v)
-	// An unparsable value or one with userinfo may hold a secret: name the
-	// variable only.
+	// Any refused value may hold a secret (userinfo, a token in its query,
+	// credentials Parse reads as a scheme): every error names the variable
+	// only, never the value.
 	if err != nil {
 		return "", fmt.Errorf("%s: is not a valid URL", name)
 	}
@@ -47,7 +48,7 @@ func baseURL(getenv func(string) string, name string) (string, error) {
 	}
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
 		u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") {
-		return "", fmt.Errorf("%s: %q is not an http(s) base URL without credentials, query or fragment", name, v)
+		return "", fmt.Errorf("%s: is not an http(s) base URL with a host and no query or fragment", name)
 	}
 	return strings.TrimRight(v, "/"), nil
 }

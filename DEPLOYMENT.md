@@ -93,9 +93,8 @@ together (probes on) or both left unset (probes off); one without the other
 is a start-up error naming the missing one. So are `FONDERIE_LUCARNE_URL`
 and `FONDERIE_LUCARNE_CLUSTER`. The two base URLs must be `http` or
 `https` with a host and no credentials, query or fragment (an empty `?` or
-`#` included); their trailing slashes are dropped. The start-up error for
-a value with credentials, or one that does not parse, names the variable
-without its value.
+`#` included); their trailing slashes are dropped. A refused base URL's
+start-up error names the variable, never its value.
 
 The key,
 token and webhook secret files are read again at every request, their
