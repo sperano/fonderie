@@ -26,6 +26,7 @@ database change.
 | `internal/github` | GitHub: the push webhook (`POST /webhook/github`) and its catalogue matching (Kelos' doublestar `filePatterns`), the `queue.Heads` and branch heads on the REST API, the App's read-only installation tokens (from sperano/vigie's `internal/source/github_app*.go`); `testdata/` holds push payloads |
 | `internal/reconcile` | the reconcile ticker: queues each coalescing image's branch head unless its key has it pending, running or last built |
 | `internal/builders` | the BuildKit builder probes: the `Prober` (mTLS `ListWorkers` on `github.com/moby/buildkit/client`, nothing else), `Classify` of its errors, and the `Monitor` keeping each platform's latest `Status` in memory and notifying on a state change; `builderstest` makes test certificates. Informational only: the scheduler never reads it |
+| `internal/links` | each build's Lucarne (by Task UID) and Sillage (`/open` by Task name) links, shown in the API's builds |
 | `internal/signature` | the `sha256=` HMAC-SHA256 body signatures (dispatch and webhook) |
 | `internal/server` | HTTP server: `/healthz`, `/readyz`, the `/api/v1` REST API (builders included) (bearer and dispatch-signature auth), the SSE stream, the webhook route, request logging, graceful shutdown; `routes` is the route table |
 | `docs/openapi.yaml` | the API's routes and JSON shapes; `internal/server`'s test fails when it and `routes` differ. Change it, and `DEPLOYMENT.md`'s "API" section, with any route |

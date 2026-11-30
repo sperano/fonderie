@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sperano/fonderie/internal/catalog"
+	"github.com/sperano/fonderie/internal/links"
 	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/store"
 )
@@ -81,6 +82,9 @@ type Options struct {
 	// are off: the snapshot has no builders and GET /api/v1/builders
 	// answers 404. Leave it unset rather than a nil *builders.Monitor.
 	Builders Builders
+	// Links makes each build's Lucarne and Sillage links; the zero value
+	// makes none.
+	Links links.Config
 }
 
 // Server serves the probes and the API.

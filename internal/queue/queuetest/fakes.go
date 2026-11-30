@@ -35,7 +35,8 @@ func (c *Clock) Advance(d time.Duration) time.Time {
 }
 
 // Runner records the Tasks it is asked to start and stop. A started Task
-// is named TaskName(build id, attempt).
+// is named TaskName(build id, attempt), with the UID TaskUID(build id,
+// attempt).
 type Runner struct {
 	mu sync.Mutex
 	// StartErr and StopErr, when set, fail every Start or Stop.
@@ -52,12 +53,15 @@ type Runner struct {
 // TaskName is the name the fake gives a build's Task.
 func TaskName(id string, attempt int) string { return fmt.Sprintf("img-%s-%d", id, attempt) }
 
-// Start records b and returns its Task name, or StartErr. Like the API
+// TaskUID is the UID the fake gives a build's Task.
+func TaskUID(id string, attempt int) string { return fmt.Sprintf("uid-%s-%d", id, attempt) }
+
+// Start records b and returns its Task, or StartErr. Like the API
 // server, it refuses a context already done; one done while OnStart runs
 // does not undo the Task.
-func (r *Runner) Start(ctx context.Context, b store.Build) (string, error) {
+func (r *Runner) Start(ctx context.Context, b store.Build) (queue.Task, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return queue.Task{}, err
 	}
 	if r.OnStart != nil {
 		r.OnStart(b)
@@ -65,10 +69,10 @@ func (r *Runner) Start(ctx context.Context, b store.Build) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.StartErr != nil {
-		return "", r.StartErr
+		return queue.Task{}, r.StartErr
 	}
 	r.Started = append(r.Started, b)
-	return TaskName(b.ID, b.Attempt), nil
+	return queue.Task{Name: TaskName(b.ID, b.Attempt), UID: TaskUID(b.ID, b.Attempt)}, nil
 }
 
 // Stop records taskName, or returns StopErr. It refuses a context already

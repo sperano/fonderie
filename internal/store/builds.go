@@ -120,6 +120,9 @@ type Build struct {
 	StartedAt  *time.Time
 	FinishedAt *time.Time
 	TaskName   string
+	// TaskUID is the Kubernetes UID of the Task named TaskName; empty when
+	// unknown (no Task yet, or one an earlier release started).
+	TaskUID string
 	// Attempt counts from 1; Insert stores 1 when it is zero.
 	Attempt int
 	Result  json.RawMessage
@@ -162,7 +165,7 @@ func (b Build) Validate() error {
 
 const buildColumns = `id, image, environment, kind, ref, branch, sha, state, requested_by,
 	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason, first_seen_at, merged_ids,
-	cancelled_by`
+	cancelled_by, task_uid`
 
 // Insert stores a new build; ErrExists when its id is taken.
 func (s *Store) Insert(ctx context.Context, b Build) error {
@@ -176,11 +179,11 @@ func (s *Store) Insert(ctx context.Context, b Build) error {
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO builds (`+buildColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, coalesce($12, now()),
-			$13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+			$13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
 		b.ID, b.Image, b.Environment, b.Kind, b.Ref, null(b.Branch), null(b.SHA), b.State,
 		b.RequestedBy, b.Source, b.NotBefore, created, b.StartedAt, b.FinishedAt,
 		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason), b.FirstSeenAt, ids(b.MergedIDs),
-		null(b.CancelledBy))
+		null(b.CancelledBy), null(b.TaskUID))
 	return uniqueErr(err, b.ID)
 }
 
@@ -230,16 +233,16 @@ func (s *Store) UpdateState(ctx context.Context, id string, state State, reason 
 
 func scanBuild(row pgx.CollectableRow) (Build, error) {
 	var b Build
-	var branch, sha, taskName, reason, cancelledBy *string
+	var branch, sha, taskName, reason, cancelledBy, taskUID *string
 	var result []byte
 	err := row.Scan(&b.ID, &b.Image, &b.Environment, &b.Kind, &b.Ref, &branch, &sha, &b.State,
 		&b.RequestedBy, &b.Source, &b.NotBefore, &b.CreatedAt, &b.StartedAt, &b.FinishedAt,
-		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs, &cancelledBy)
+		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs, &cancelledBy, &taskUID)
 	if len(b.MergedIDs) == 0 {
 		b.MergedIDs = nil
 	}
 	b.Branch, b.SHA, b.TaskName, b.Reason = deref(branch), deref(sha), deref(taskName), deref(reason)
-	b.CancelledBy = deref(cancelledBy)
+	b.CancelledBy, b.TaskUID = deref(cancelledBy), deref(taskUID)
 	if result != nil {
 		b.Result = json.RawMessage(result)
 	}

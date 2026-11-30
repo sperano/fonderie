@@ -61,6 +61,12 @@ components:
         cancelledBy: {type: string}
         mergedIds: {type: array, items: {type: string}}
         result: {type: object, description: the runner's result JSON}
+        links:
+          type: object
+          description: the build's current Task in Lucarne and Sillage; left out when neither link can be made
+          properties:
+            lucarne: {type: string, format: uri, description: "<FONDERIE_LUCARNE_URL>/runs/<cluster>/<namespace>/<Task UID>, once the Task's UID is known"}
+            sillage: {type: string, format: uri, description: "<FONDERIE_SILLAGE_URL>/open?url=<namespace>/<Task name>, once the Task is named"}
     State:
       type: string
       enum: [queued, waiting, running, succeeded, failed, superseded, deferred, cancelled]

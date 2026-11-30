@@ -49,8 +49,8 @@ type Store interface {
 
 // Runner starts and stops the Kelos Task of a build.
 type Runner interface {
-	// Start creates the build's Task and returns its name.
-	Start(ctx context.Context, b store.Build) (taskName string, err error)
+	// Start creates the build's Task and returns its name and UID.
+	Start(ctx context.Context, b store.Build) (Task, error)
 	// Stop deletes the Task (a cancel).
 	Stop(ctx context.Context, taskName string) error
 }
@@ -111,10 +111,18 @@ type Result struct {
 	Detail json.RawMessage
 }
 
+// Task names a build's Task: its UID is empty when the API did not give
+// one.
+type Task struct {
+	Name string
+	UID  string
+}
+
 // TaskRef is a build Task found at start-up.
 type TaskRef struct {
 	BuildID  string
 	TaskName string
+	TaskUID  string
 }
 
 // Reasons the scheduler records.

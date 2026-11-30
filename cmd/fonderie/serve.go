@@ -17,6 +17,7 @@ import (
 	"github.com/sperano/fonderie/internal/config"
 	"github.com/sperano/fonderie/internal/github"
 	"github.com/sperano/fonderie/internal/kelos"
+	"github.com/sperano/fonderie/internal/links"
 	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/server"
 	"github.com/sperano/fonderie/internal/store"
@@ -111,6 +112,8 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 		DB: s, Started: svc.started.Load, Scheduler: svc.sched, Catalog: cat,
 		DispatchKeyFile: cfg.DispatchKeyFile, APITokenFile: cfg.APITokenFile, Log: log,
 		Webhook: svc.webhook(),
+		Links: links.Config{LucarneURL: cfg.LucarneURL, LucarneCluster: cfg.LucarneCluster,
+			SillageURL: cfg.SillageURL, Namespace: cfg.KelosNamespace},
 	}
 	if svc.probes != nil { // never a nil *Monitor in the interface
 		opts.Builders = svc.probes

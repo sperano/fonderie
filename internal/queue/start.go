@@ -29,9 +29,9 @@ const startCleanupTimeout = 30 * time.Second
 // ctx while the Task starts must not leave the Task unrecorded and
 // unstopped, nor the key claimed by a start that failed.
 func (s *Scheduler) start(ctx context.Context, b store.Build) error {
-	name, startErr := s.runner.Start(ctx, b)
+	task, startErr := s.runner.Start(ctx, b)
 	record, cancel := s.cleanupContext(ctx)
-	orphan, err := s.recordStart(record, b, name, startErr)
+	orphan, err := s.recordStart(record, b, task, startErr)
 	cancel()
 	if orphan != "" {
 		stop, cancel := s.cleanupContext(ctx)
@@ -51,7 +51,8 @@ func (s *Scheduler) cleanupContext(ctx context.Context) (context.Context, contex
 
 // recordStart stores the outcome of b's Start under the mutex and returns
 // the name of a Task to stop, when no row owns it.
-func (s *Scheduler) recordStart(ctx context.Context, b store.Build, name string, startErr error) (string, error) {
+func (s *Scheduler) recordStart(ctx context.Context, b store.Build, task Task, startErr error) (string, error) {
+	name := task.Name
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, err := s.store.FindRequest(ctx, b.ID)
@@ -69,7 +70,7 @@ func (s *Scheduler) recordStart(ctx context.Context, b store.Build, name string,
 	if !claimed {
 		return name, nil
 	}
-	cur.TaskName = name
+	cur.TaskName, cur.TaskUID = name, task.UID
 	if err := s.store.Update(ctx, cur); err != nil {
 		return name, err
 	}

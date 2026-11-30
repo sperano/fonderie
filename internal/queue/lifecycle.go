@@ -54,7 +54,7 @@ func (s *Scheduler) failHead(ctx context.Context, b store.Build, result Result) 
 	retry := b
 	retry.State, retry.Attempt = store.StateQueued, b.Attempt+1
 	retry.Reason = fmt.Sprintf("attempt %d failed: %s", b.Attempt, result.Reason)
-	retry.StartedAt, retry.TaskName, retry.NotBefore, retry.Result = nil, "", nil, nil
+	retry.StartedAt, retry.TaskName, retry.TaskUID, retry.NotBefore, retry.Result = nil, "", "", nil, nil
 	return s.store.Update(ctx, retry)
 }
 
@@ -70,7 +70,9 @@ func (s *Scheduler) maxAttempts(b store.Build) int {
 
 // Recover reconciles the running rows with the Tasks found at start-up: a
 // row whose Task is in existing keeps running (adopting the Task's name
-// when the row has none: a crash between Start and storing it), any other
+// when the row has none: a crash between Start and storing it; and its UID
+// when the row's differs: a Task an earlier release started or retried,
+// which stores none), any other
 // is failed with reason "task lost". Queued and waiting rows are left
 // alone; the next tick starts them.
 func (s *Scheduler) Recover(ctx context.Context, existing []TaskRef) error {
@@ -100,8 +102,8 @@ func (s *Scheduler) recoverOne(ctx context.Context, b store.Build, existing []Ta
 	switch {
 	case i < 0:
 		return s.store.Update(ctx, finish(b, store.StateFailed, ReasonTaskLost, b.Result, now))
-	case b.TaskName == "":
-		b.TaskName = existing[i].TaskName
+	case b.TaskName == "" || (existing[i].TaskUID != "" && existing[i].TaskUID != b.TaskUID):
+		b.TaskName, b.TaskUID = existing[i].TaskName, existing[i].TaskUID
 		return s.store.Update(ctx, b)
 	}
 	return nil

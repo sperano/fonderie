@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -250,4 +251,24 @@ func TestGetBuildShowsTheQuietWindowUntilItEnds(t *testing.T) {
 		pushed(`"reason": "quiet window until 2026-11-28T12:05:00Z", `))
 	h.clock.Advance(catalog.DefaultQuietSeconds * time.Second)
 	want(t, h.authed(t, http.MethodGet, buildsPath+"/p1"), http.StatusOK, pushed(""))
+}
+
+func TestGetBuildLinksARunningBuildsTask(t *testing.T) {
+	h := newAPI(t, func(o *Options) { o.Links = testLinks })
+	h.mustSubmit(t, "r1")
+	if err := h.sched.Tick(context.Background(), h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var got buildJSON
+	rec := h.authed(t, http.MethodGet, buildsPath+"/r1")
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks := linksJSON{
+		Lucarne: "https://lucarne.example/runs/homelab/kelos-agents/" + queuetest.TaskUID("r1", 1),
+		Sillage: "https://sillage.example/open?url=kelos-agents%2F" + queuetest.TaskName("r1", 1),
+	}
+	if got.Links == nil || *got.Links != wantLinks {
+		t.Fatalf("links = %+v, want %+v", got.Links, wantLinks)
+	}
 }

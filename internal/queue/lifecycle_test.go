@@ -94,13 +94,14 @@ func TestAFailedBranchHeadIsRetriedUntilMaxAttempts(t *testing.T) {
 		wantState(t, retry, store.StateQueued, "attempt 1 failed: bake failed")
 		wantNil(t, "started_at", retry.StartedAt)
 		wantNil(t, "not_before", retry.NotBefore)
-		if retry.Attempt != 2 || retry.TaskName != "" || retry.SHA != shaA {
+		if retry.Attempt != 2 || retry.TaskName != "" || retry.TaskUID != "" || retry.SHA != shaA {
 			t.Fatalf("retry = %+v, want attempt 2 of %s, no task", retry, shaA)
 		}
 		h.tick(t)
 		again := h.get(t, "p1")
-		if again.State != store.StateRunning || again.TaskName != queuetest.TaskName("p1", maxAttempts) {
-			t.Fatalf("second attempt = %s %q", again.State, again.TaskName)
+		if again.State != store.StateRunning || again.TaskName != queuetest.TaskName("p1", maxAttempts) ||
+			again.TaskUID != queuetest.TaskUID("p1", maxAttempts) {
+			t.Fatalf("second attempt = %s %q uid %q", again.State, again.TaskName, again.TaskUID)
 		}
 		h.complete(t, "p1", queue.StatusFailed, "bake failed")
 		wantState(t, h.get(t, "p1"), store.StateFailed, queue.ReasonRetryExhausted)
@@ -241,33 +242,49 @@ func TestCancelByAMergedID(t *testing.T) {
 
 func TestRecover(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
-		run := func(id, image, task string) {
+		run := func(id, image, task, uid string) {
 			h.insert(t, store.Build{ID: id, Image: image, Environment: "lab", Kind: store.KindManual, Ref: "main",
 				State: store.StateRunning, RequestedBy: "eric", Source: store.SourceAPI, CreatedAt: t0,
-				StartedAt: &t0, TaskName: task})
+				StartedAt: &t0, TaskName: task, TaskUID: uid})
 		}
-		run("kept", "a", "task-kept")
-		run("lost", "b", "task-lost")
-		run("renamed", "c", "task-renamed-1")
-		run("unnamed", "d", "")
+		run("kept", "a", "task-kept", "uid-kept")
+		run("stale", "f", "task-stale", "uid-earlier-attempt")
+		run("lost", "b", "task-lost", "")
+		run("renamed", "c", "task-renamed-1", "")
+		run("unnamed", "d", "", "")
+		run("uidless", "e", "task-uidless", "")
 		h.submit(t, manual("queued", "tool", "lab"))
 		now := h.clock.Advance(time.Minute)
 		err := h.s.Recover(context.Background(), []queue.TaskRef{
-			{BuildID: "kept", TaskName: "task-kept"},
+			{BuildID: "kept", TaskName: "task-kept", TaskUID: "uid-kept"},
+			{BuildID: "stale", TaskName: "task-stale", TaskUID: "uid-stale"},
 			{BuildID: "renamed", TaskName: "task-renamed-0"},
-			{BuildID: "unnamed", TaskName: "task-unnamed"},
+			{BuildID: "unnamed", TaskName: "task-unnamed", TaskUID: "uid-unnamed"},
+			{BuildID: "uidless", TaskName: "task-uidless", TaskUID: "uid-uidless"},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantState(t, h.get(t, "kept"), store.StateRunning, "")
+		kept := h.get(t, "kept")
+		wantState(t, kept, store.StateRunning, "")
+		if kept.TaskUID != "uid-kept" {
+			t.Fatalf("kept uid = %q, want uid-kept", kept.TaskUID)
+		}
+		if got := h.get(t, "stale"); got.State != store.StateRunning || got.TaskUID != "uid-stale" {
+			t.Fatalf("stale = %s uid %q, want running with its Task's UID", got.State, got.TaskUID)
+		}
 		for _, id := range []string{"lost", "renamed"} {
 			got := h.get(t, id)
 			wantState(t, got, store.StateFailed, queue.ReasonTaskLost)
 			wantTime(t, "finished_at", got.FinishedAt, now)
 		}
-		if got := h.get(t, "unnamed"); got.State != store.StateRunning || got.TaskName != "task-unnamed" {
-			t.Fatalf("unnamed = %s %q, want running and adopting its Task", got.State, got.TaskName)
+		if got := h.get(t, "unnamed"); got.State != store.StateRunning || got.TaskName != "task-unnamed" ||
+			got.TaskUID != "uid-unnamed" {
+			t.Fatalf("unnamed = %s %q uid %q, want running and adopting its Task", got.State, got.TaskName, got.TaskUID)
+		}
+		if got := h.get(t, "uidless"); got.State != store.StateRunning || got.TaskName != "task-uidless" ||
+			got.TaskUID != "uid-uidless" {
+			t.Fatalf("uidless = %s %q uid %q, want running and adopting its Task's UID", got.State, got.TaskName, got.TaskUID)
 		}
 		wantState(t, h.get(t, "queued"), store.StateQueued, "")
 	})

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sperano/fonderie/internal/links"
 	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/store"
 )
@@ -36,11 +37,20 @@ type buildJSON struct {
 	CancelledBy string          `json:"cancelledBy,omitempty"`
 	MergedIDs   []string        `json:"mergedIds,omitempty"`
 	Result      json.RawMessage `json:"result,omitempty"`
+	Links       *linksJSON      `json:"links,omitempty"`
 }
 
-// toBuildJSON shows b at now, with queue.ShownReason as its reason.
-func toBuildJSON(b store.Build, now time.Time) buildJSON {
-	return buildJSON{
+// linksJSON is a build's links into Lucarne and Sillage; each is left out
+// when it cannot be made, and the object when neither can.
+type linksJSON struct {
+	Lucarne string `json:"lucarne,omitempty"`
+	Sillage string `json:"sillage,omitempty"`
+}
+
+// toBuildJSON shows b at now, with queue.ShownReason as its reason and
+// the links lc makes.
+func toBuildJSON(b store.Build, now time.Time, lc links.Config) buildJSON {
+	j := buildJSON{
 		ID: b.ID, Image: b.Image, Environment: b.Environment, Kind: b.Kind, Ref: b.Ref,
 		Branch: b.Branch, SHA: b.SHA, State: b.State, Reason: queue.ShownReason(b, now),
 		RequestedBy: b.RequestedBy, Source: b.Source, Attempt: b.Attempt, TaskName: b.TaskName,
@@ -48,6 +58,10 @@ func toBuildJSON(b store.Build, now time.Time) buildJSON {
 		StartedAt: utc(b.StartedAt), FinishedAt: utc(b.FinishedAt), CancelledBy: b.CancelledBy,
 		MergedIDs: b.MergedIDs, Result: b.Result,
 	}
+	if l := lc.For(b); l != (links.Links{}) {
+		j.Links = &linksJSON{Lucarne: l.Lucarne, Sillage: l.Sillage}
+	}
+	return j
 }
 
 func utc(t *time.Time) *time.Time {
@@ -76,13 +90,13 @@ type snapshotJSON struct {
 	Builders    []builderJSON `json:"builders,omitzero"`
 }
 
-func toSnapshotJSON(queues []queue.Queue, now time.Time) snapshotJSON {
+func toSnapshotJSON(queues []queue.Queue, now time.Time, lc links.Config) snapshotJSON {
 	out := snapshotJSON{GeneratedAt: now.UTC(), Queues: make([]queueJSON, 0, len(queues))}
 	for _, q := range queues {
 		j := queueJSON{Image: q.Image, Environment: q.Environment,
-			Pending: buildsJSON(q.Pending, now), Finished: buildsJSON(q.Finished, now)}
+			Pending: buildsJSON(q.Pending, now, lc), Finished: buildsJSON(q.Finished, now, lc)}
 		if q.Running != nil {
-			r := toBuildJSON(*q.Running, now)
+			r := toBuildJSON(*q.Running, now, lc)
 			j.Running = &r
 		}
 		out.Queues = append(out.Queues, j)
@@ -91,10 +105,10 @@ func toSnapshotJSON(queues []queue.Queue, now time.Time) snapshotJSON {
 }
 
 // buildsJSON is never nil, so an empty list is [] rather than null.
-func buildsJSON(bs []store.Build, now time.Time) []buildJSON {
+func buildsJSON(bs []store.Build, now time.Time, lc links.Config) []buildJSON {
 	out := make([]buildJSON, 0, len(bs))
 	for _, b := range bs {
-		out = append(out, toBuildJSON(b, now))
+		out = append(out, toBuildJSON(b, now, lc))
 	}
 	return out
 }

@@ -84,10 +84,16 @@ the dispatch key, API token and webhook secret files are read per request
 | `FONDERIE_BUILDKIT_SERVERS` | unset | builder probes: JSON object of platform (`linux/amd64`, `linux/arm64`) to `tcp://host:port`, the addresses the runner gets as `IMAGE_BUILD_BUILDKIT_SERVERS` |
 | `FONDERIE_BUILDKIT_CERT_DIR` | unset | directory holding the publish pool client certificate: `ca.crt`, `tls.crt`, `tls.key` (each non-empty) |
 | `FONDERIE_BUILDER_PROBE_INTERVAL` | `1m` | period of the builder probes (a Go duration, positive) |
+| `FONDERIE_LUCARNE_URL` | unset | Lucarne's base URL (`https://lucarne.spe.quebec`): each build's `links.lucarne` (below); unset, none |
+| `FONDERIE_LUCARNE_CLUSTER` | unset | the cluster name Lucarne serves (its `cluster`, a DNS label), set with `FONDERIE_LUCARNE_URL` |
+| `FONDERIE_SILLAGE_URL` | unset | Sillage's base URL (`https://sillage.spe.quebec`): each build's `links.sillage` (below); unset, none |
 
 `FONDERIE_BUILDKIT_SERVERS` and `FONDERIE_BUILDKIT_CERT_DIR` are set
 together (probes on) or both left unset (probes off); one without the other
-is a start-up error naming the missing one.
+is a start-up error naming the missing one. So are `FONDERIE_LUCARNE_URL`
+and `FONDERIE_LUCARNE_CLUSTER`. The two base URLs must be `http` or
+`https` with a host and no credentials, query or fragment; their trailing
+slashes are dropped.
 
 The key,
 token and webhook secret files are read again at every request, their
@@ -261,7 +267,9 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
  "state": "running", "reason": "...", "requestedBy": "eric", "source": "api",
  "attempt": 1, "taskName": "img-puckdb-...", "createdAt": "...",
  "notBefore": "...", "firstSeenAt": "...", "startedAt": "...", "finishedAt": "...",
- "cancelledBy": "...", "mergedIds": ["..."], "result": {"status": "..."}}
+ "cancelledBy": "...", "mergedIds": ["..."], "result": {"status": "..."},
+ "links": {"lucarne": "https://lucarne.spe.quebec/runs/<cluster>/kelos-agents/<Task UID>",
+           "sillage": "https://sillage.spe.quebec/open?url=kelos-agents%2Fimg-puckdb-..."}}
 ```
 
 `kind` is `manual` or `branch-head`; `source` `api`, `push` or `reconcile`;
@@ -272,6 +280,17 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 until <notBefore>` (RFC 3339 UTC); it is computed when the build is shown,
 so a stream event keeps it until the next event even after the window
 ends.
+
+`links` points at the build's current Task (its latest attempt; a retry
+clears them until the next Task exists): `lucarne` is the run in Lucarne,
+`<FONDERIE_LUCARNE_URL>/runs/<FONDERIE_LUCARNE_CLUSTER>/<FONDERIE_KELOS_NAMESPACE>/<Task
+UID>` (Lucarne's deep link, following the latest pod), once the Task's UID
+is known; `sillage` is Sillage's `/open` page for the Task,
+`<FONDERIE_SILLAGE_URL>/open?url=<FONDERIE_KELOS_NAMESPACE>%2F<taskName>`,
+once the Task is named. Each is left out when its base URL is unset or its
+Task part unknown, and `links` when both are. A build started before the
+Task UID was stored has no `lucarne` link, unless it was still running
+when `serve` started (its UID is then read from the Task).
 
 The snapshot (`GET /api/v1/queues` and every event) has one queue per
 catalogued key, idle or not, and per other key still holding builds,
@@ -381,7 +400,8 @@ Tasks then pass the admission policy as the template's profile allows.
 One database `fonderie` and one login role `fonderie` that owns its schema
 (it runs the DDL of `migrate` and the queries of `serve`); no other role is
 needed. Tables: `schema_migrations` (applied versions) and `builds` (the
-queues and their history, with who cancelled what).
+queues and their history, with who cancelled what and each build's
+current Task name and UID).
 
 ## Image
 
