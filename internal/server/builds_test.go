@@ -7,7 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sperano/fonderie/internal/catalog"
+	"github.com/sperano/fonderie/internal/queue"
 	"github.com/sperano/fonderie/internal/queue/queuetest"
 	"github.com/sperano/fonderie/internal/store"
 )
@@ -226,4 +229,25 @@ func TestQueuesFailureIsAnInternalError(t *testing.T) {
 	cancel()
 	rec := h.callCtx(t, ctx, http.MethodGet, "/api/v1/queues", "", "Authorization", "Bearer "+testToken)
 	want(t, rec, http.StatusInternalServerError, `{"error": "internal error"}`)
+}
+
+func TestGetBuildShowsTheQuietWindowUntilItEnds(t *testing.T) {
+	h := newAPI(t, nil)
+	_, _, err := h.sched.Submit(context.Background(), queue.Request{
+		ID: "p1", Image: "web", Environment: "prod", Kind: store.KindBranchHead,
+		Branch: "main", SHA: "abc123", RequestedBy: "github", Source: store.SourcePush,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushed := func(reason string) string {
+		return `{"id": "p1", "image": "web", "environment": "prod", "kind": "branch-head", "ref": "abc123",
+			"branch": "main", "sha": "abc123", "state": "queued", ` + reason + `"requestedBy": "github",
+			"source": "push", "attempt": 1, "createdAt": "2026-11-28T12:00:00Z",
+			"notBefore": "2026-11-28T12:05:00Z", "firstSeenAt": "2026-11-28T12:00:00Z"}`
+	}
+	want(t, h.authed(t, http.MethodGet, buildsPath+"/p1"), http.StatusOK,
+		pushed(`"reason": "quiet window until 2026-11-28T12:05:00Z", `))
+	h.clock.Advance(catalog.DefaultQuietSeconds * time.Second)
+	want(t, h.authed(t, http.MethodGet, buildsPath+"/p1"), http.StatusOK, pushed(""))
 }

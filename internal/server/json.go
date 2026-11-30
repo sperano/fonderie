@@ -38,10 +38,11 @@ type buildJSON struct {
 	Result      json.RawMessage `json:"result,omitempty"`
 }
 
-func toBuildJSON(b store.Build) buildJSON {
+// toBuildJSON shows b at now, with queue.ShownReason as its reason.
+func toBuildJSON(b store.Build, now time.Time) buildJSON {
 	return buildJSON{
 		ID: b.ID, Image: b.Image, Environment: b.Environment, Kind: b.Kind, Ref: b.Ref,
-		Branch: b.Branch, SHA: b.SHA, State: b.State, Reason: b.Reason,
+		Branch: b.Branch, SHA: b.SHA, State: b.State, Reason: queue.ShownReason(b, now),
 		RequestedBy: b.RequestedBy, Source: b.Source, Attempt: b.Attempt, TaskName: b.TaskName,
 		CreatedAt: b.CreatedAt.UTC(), NotBefore: utc(b.NotBefore), FirstSeenAt: utc(b.FirstSeenAt),
 		StartedAt: utc(b.StartedAt), FinishedAt: utc(b.FinishedAt), CancelledBy: b.CancelledBy,
@@ -79,9 +80,9 @@ func toSnapshotJSON(queues []queue.Queue, now time.Time) snapshotJSON {
 	out := snapshotJSON{GeneratedAt: now.UTC(), Queues: make([]queueJSON, 0, len(queues))}
 	for _, q := range queues {
 		j := queueJSON{Image: q.Image, Environment: q.Environment,
-			Pending: buildsJSON(q.Pending), Finished: buildsJSON(q.Finished)}
+			Pending: buildsJSON(q.Pending, now), Finished: buildsJSON(q.Finished, now)}
 		if q.Running != nil {
-			r := toBuildJSON(*q.Running)
+			r := toBuildJSON(*q.Running, now)
 			j.Running = &r
 		}
 		out.Queues = append(out.Queues, j)
@@ -90,10 +91,10 @@ func toSnapshotJSON(queues []queue.Queue, now time.Time) snapshotJSON {
 }
 
 // buildsJSON is never nil, so an empty list is [] rather than null.
-func buildsJSON(bs []store.Build) []buildJSON {
+func buildsJSON(bs []store.Build, now time.Time) []buildJSON {
 	out := make([]buildJSON, 0, len(bs))
 	for _, b := range bs {
-		out = append(out, toBuildJSON(b))
+		out = append(out, toBuildJSON(b, now))
 	}
 	return out
 }
