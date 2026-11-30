@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -253,22 +254,78 @@ func TestGetBuildShowsTheQuietWindowUntilItEnds(t *testing.T) {
 	want(t, h.authed(t, http.MethodGet, buildsPath+"/p1"), http.StatusOK, pushed(""))
 }
 
-func TestGetBuildLinksARunningBuildsTask(t *testing.T) {
+// runningWithLinks is an API with testLinks whose build r1 runs.
+func runningWithLinks(t *testing.T) *apiHarness {
+	t.Helper()
 	h := newAPI(t, func(o *Options) { o.Links = testLinks })
 	h.mustSubmit(t, "r1")
 	if err := h.sched.Tick(context.Background(), h.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	var got buildJSON
-	rec := h.authed(t, http.MethodGet, buildsPath+"/r1")
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	wantLinks := linksJSON{
+	return h
+}
+
+// wantR1Links checks that b carries the links of r1's first Task.
+func wantR1Links(t *testing.T, where string, b *buildJSON) {
+	t.Helper()
+	want := linksJSON{
 		Lucarne: "https://lucarne.example/runs/homelab/kelos-agents/" + queuetest.TaskUID("r1", 1),
 		Sillage: "https://sillage.example/open?url=kelos-agents%2F" + queuetest.TaskName("r1", 1),
 	}
-	if got.Links == nil || *got.Links != wantLinks {
-		t.Fatalf("links = %+v, want %+v", got.Links, wantLinks)
+	if b == nil || b.Links == nil || *b.Links != want {
+		t.Fatalf("%s: build = %+v, want links %+v", where, b, want)
 	}
+}
+
+// toolLabRunning is the running build of snap's tool/lab queue.
+func toolLabRunning(t *testing.T, snap snapshotJSON) *buildJSON {
+	t.Helper()
+	for _, q := range snap.Queues {
+		if q.Image == "tool" && q.Environment == "lab" {
+			return q.Running
+		}
+	}
+	t.Fatalf("queues = %+v, want a tool/lab queue", snap.Queues)
+	return nil
+}
+
+func decodeBuild(t *testing.T, rec *httptest.ResponseRecorder) *buildJSON {
+	t.Helper()
+	var b buildJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	return &b
+}
+
+func TestGetBuildLinksARunningBuildsTask(t *testing.T) {
+	h := runningWithLinks(t)
+	wantR1Links(t, "get", decodeBuild(t, h.authed(t, http.MethodGet, buildsPath+"/r1")))
+}
+
+func TestSubmitOfARunningIDLinksItsTask(t *testing.T) {
+	h := runningWithLinks(t)
+	rec := h.post(t, submitBody("r1"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit = %d %s", rec.Code, rec.Body)
+	}
+	wantR1Links(t, "submit", decodeBuild(t, rec))
+}
+
+func TestCancelOfARunningBuildLinksItsTask(t *testing.T) {
+	h := runningWithLinks(t)
+	rec := h.authed(t, http.MethodDelete, buildsPath+"/r1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rec.Code, rec.Body)
+	}
+	wantR1Links(t, "cancel", decodeBuild(t, rec))
+}
+
+func TestQueuesLinkTheRunningBuildsTask(t *testing.T) {
+	h := runningWithLinks(t)
+	var snap snapshotJSON
+	if err := json.Unmarshal(h.authed(t, http.MethodGet, "/api/v1/queues").Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	wantR1Links(t, "queues", toolLabRunning(t, snap))
 }

@@ -33,11 +33,18 @@ func TestLoadRefusesInvalidLinkSettings(t *testing.T) {
 		{"lucarne relative", env{EnvLucarneURL: "lucarne.example", EnvLucarneCluster: "homelab"},
 			`FONDERIE_LUCARNE_URL: "lucarne.example"` + notBase},
 		{"sillage another scheme", env{EnvSillageURL: "ftp://s.example"}, `FONDERIE_SILLAGE_URL: "ftp://s.example"` + notBase},
-		{"sillage credentials", env{EnvSillageURL: "https://u:p@s.example"}, `FONDERIE_SILLAGE_URL: "https://u:p@s.example"` + notBase},
+		{"lucarne no host", env{EnvLucarneURL: "https:///open", EnvLucarneCluster: "homelab"},
+			`FONDERIE_LUCARNE_URL: "https:///open"` + notBase},
+		{"sillage no host", env{EnvSillageURL: "https://"}, `FONDERIE_SILLAGE_URL: "https://"` + notBase},
+		{"sillage credentials", env{EnvSillageURL: "https://u:secret@s.example"},
+			"FONDERIE_SILLAGE_URL: carries credentials, which a base URL must not"},
+		{"sillage user only", env{EnvSillageURL: "https://u@s.example"},
+			"FONDERIE_SILLAGE_URL: carries credentials, which a base URL must not"},
 		{"sillage query", env{EnvSillageURL: "https://s.example?a=b"}, `FONDERIE_SILLAGE_URL: "https://s.example?a=b"` + notBase},
 		{"sillage empty query", env{EnvSillageURL: "https://s.example?"}, `FONDERIE_SILLAGE_URL: "https://s.example?"` + notBase},
 		{"sillage fragment", env{EnvSillageURL: "https://s.example#x"}, `FONDERIE_SILLAGE_URL: "https://s.example#x"` + notBase},
-		{"sillage unparsable", env{EnvSillageURL: "https://s.example/%zz"}, `FONDERIE_SILLAGE_URL: "https://s.example/%zz"` + notBase},
+		{"sillage empty fragment", env{EnvSillageURL: "https://s.example#"}, `FONDERIE_SILLAGE_URL: "https://s.example#"` + notBase},
+		{"sillage unparsable", env{EnvSillageURL: "https://u:secret@s.example/%zz"}, "FONDERIE_SILLAGE_URL: is not a valid URL"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

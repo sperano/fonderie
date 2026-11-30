@@ -29,16 +29,24 @@ func (c *Config) loadLinks(getenv func(string) string) error {
 }
 
 // baseURL reads an http or https URL with a host and no credentials,
-// query or fragment, returned without its trailing slashes; empty when
-// unset.
+// query or fragment (not even an empty one), returned without its trailing
+// slashes; empty when unset.
 func baseURL(getenv func(string) string, name string) (string, error) {
 	v := getenv(name)
 	if v == "" {
 		return "", nil
 	}
 	u, err := url.Parse(v)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
-		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	// An unparsable value or one with userinfo may hold a secret: name the
+	// variable only.
+	if err != nil {
+		return "", fmt.Errorf("%s: is not a valid URL", name)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%s: carries credentials, which a base URL must not", name)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") {
 		return "", fmt.Errorf("%s: %q is not an http(s) base URL without credentials, query or fragment", name, v)
 	}
 	return strings.TrimRight(v, "/"), nil
