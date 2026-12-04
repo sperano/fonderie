@@ -104,21 +104,101 @@ func TestSubmitRefuses(t *testing.T) {
 	}
 }
 
-func TestSubmitBranchHeadWaitsTheQuietWindow(t *testing.T) {
+// occupy runs the manual build m0 of image's prod queue, so that a push
+// queues behind it.
+func (h *harness) occupy(t *testing.T, image string) {
+	t.Helper()
+	h.submit(t, manual("m0", image, "prod"))
+	h.tick(t)
+	wantState(t, h.get(t, "m0"), store.StateRunning, "")
+}
+
+func TestSubmitBranchHeadFirstInItsQueueIsDueAtOnce(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
+		// A running build of another key does not count.
+		h.submit(t, manual("o1", "tool", "lab"))
+		h.tick(t)
+		h.submit(t, push("p1", "main", shaA))
+		got := h.get(t, "p1")
+		wantState(t, got, store.StateQueued, "")
+		wantTime(t, "not_before", got.NotBefore, t0)
+		wantTime(t, "first_seen_at", got.FirstSeenAt, t0)
+		if got.Ref != shaA || got.SHA != shaA || got.Branch != "main" || got.MergedIDs != nil {
+			t.Fatalf("row = %+v, want ref and sha %s on main, no merged ids", got, shaA)
+		}
+		h.passChecks(shaA)
+		h.tick(t)
+		wantState(t, h.get(t, "p1"), store.StateRunning, "")
+	})
+}
+
+func TestSubmitBranchHeadBehindARunningBuildWaitsTheQuietWindow(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "app")
 		h.submit(t, push("p1", "main", shaA))
 		got := h.get(t, "p1")
 		wantState(t, got, store.StateQueued, "")
 		wantTime(t, "not_before", got.NotBefore, t0.Add(quiet))
 		wantTime(t, "first_seen_at", got.FirstSeenAt, t0)
-		if got.Ref != shaA || got.SHA != shaA || got.Branch != "main" || got.MergedIDs != nil {
-			t.Fatalf("row = %+v, want ref and sha %s on main, no merged ids", got, shaA)
+	})
+}
+
+func TestSubmitBranchHeadBehindAPendingBuildWaitsTheQuietWindow(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, manual("m1", "app", "prod"))
+		h.clock.Advance(time.Second)
+		h.submit(t, push("p1", "main", shaA))
+		wantTime(t, "not_before", h.get(t, "p1").NotBefore, t0.Add(time.Second+quiet))
+	})
+}
+
+func TestANewHeadMergedIntoTheFirstRowKeepsItDueAtOnce(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, push("p1", "main", shaA))
+		h.clock.Advance(time.Second)
+		_, outcome, err := h.s.Submit(context.Background(), push("p2", "main", shaB))
+		if err != nil || outcome != queue.OutcomeMerged {
+			t.Fatalf("Submit = %v, %v; want merged", outcome, err)
 		}
+		got := h.get(t, "p1")
+		if got.SHA != shaB {
+			t.Fatalf("sha = %s, want %s", got.SHA, shaB)
+		}
+		wantTime(t, "not_before", got.NotBefore, t0.Add(time.Second))
+	})
+}
+
+func TestANewHeadMergedOnceTheRowIsFirstIsDueAtOnce(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "app")
+		h.submit(t, push("p1", "main", shaA))
+		h.complete(t, "m0", queue.StatusSucceeded, "")
+		h.clock.Advance(time.Second)
+		h.submit(t, push("p2", "main", shaB))
+		wantTime(t, "not_before", h.get(t, "p1").NotBefore, t0.Add(time.Second))
+	})
+}
+
+func TestANewHeadMergedBehindALaterRunningBuildWaitsTheQuietWindow(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, push("p1", "main", shaA))
+		h.tick(t)
+		wantState(t, h.get(t, "p1"), store.StateWaiting, "missing required checks: lint, test")
+		h.clock.Advance(time.Second)
+		h.submit(t, manual("m1", "app", "prod"))
+		h.tick(t)
+		wantState(t, h.get(t, "m1"), store.StateRunning, "")
+		h.clock.Advance(time.Second)
+		h.submit(t, push("p2", "main", shaB))
+		got := h.get(t, "p1")
+		wantState(t, got, store.StateQueued, "")
+		wantTime(t, "not_before", got.NotBefore, t0.Add(2*time.Second+quiet))
 	})
 }
 
 func TestSubmitBranchHeadUsesTheCatalogueDefaults(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "plain")
 		r := push("p1", "main", shaA)
 		r.Image = "plain"
 		h.submit(t, r)
@@ -133,6 +213,7 @@ func TestSubmitBranchHeadUsesTheCatalogueDefaults(t *testing.T) {
 
 func TestTwoPushesASecondApartMakeOneRow(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "app")
 		h.submit(t, push("p1", "main", shaA))
 		h.clock.Advance(time.Second)
 		b, outcome, err := h.s.Submit(context.Background(), push("p2", "main", shaB))
@@ -145,8 +226,8 @@ func TestTwoPushesASecondApartMakeOneRow(t *testing.T) {
 		}
 		wantTime(t, "not_before", got.NotBefore, t0.Add(time.Second+quiet))
 		wantTime(t, "first_seen_at", got.FirstSeenAt, t0)
-		if active := h.activeIDs(t); !reflect.DeepEqual(active, []string{"p1"}) {
-			t.Fatalf("active = %v, want [p1]", active)
+		if active := h.activeIDs(t); !reflect.DeepEqual(active, []string{"m0", "p1"}) {
+			t.Fatalf("active = %v, want [m0 p1]", active)
 		}
 		if merged := h.get(t, "p2"); merged.ID != "p1" {
 			t.Fatalf("Get(p2) = %s, want the row that merged it", merged.ID)
@@ -156,6 +237,7 @@ func TestTwoPushesASecondApartMakeOneRow(t *testing.T) {
 
 func TestMaxWaitCapsTheQuietWindow(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "app")
 		const step = 50 * time.Second
 		shas := []string{shaA, shaB, shaC, shaA[:39] + "d"}
 		for i, sha := range shas {
@@ -175,6 +257,7 @@ func TestMaxWaitCapsTheQuietWindow(t *testing.T) {
 
 func TestSubmitTheSameSHAOnlyRecordsTheID(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "app")
 		h.submit(t, push("p1", "main", shaA))
 		h.clock.Advance(30 * time.Second)
 		b, outcome, err := h.s.Submit(context.Background(), push("r1", "main", shaA))
@@ -191,6 +274,7 @@ func TestSubmitTheSameSHAOnlyRecordsTheID(t *testing.T) {
 
 func TestAnOlderRequestNeverMovesTheRowBack(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
+		h.occupy(t, "app")
 		h.submit(t, push("p1", "main", shaA))
 		h.clock.Advance(time.Second)
 		h.submit(t, push("p2", "main", shaB))

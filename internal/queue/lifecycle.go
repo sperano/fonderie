@@ -42,10 +42,12 @@ func (s *Scheduler) Completed(ctx context.Context, buildID string, result Result
 
 func (s *Scheduler) failHead(ctx context.Context, b store.Build, result Result) error {
 	now := s.clock.Now()
-	_, newer, err := s.pendingHead(ctx, keyOf(b), b.Branch)
-	switch {
-	case err != nil:
+	active, err := s.store.ListActive(ctx)
+	if err != nil {
 		return err
+	}
+	_, newer := pendingHead(active, keyOf(b), b.Branch)
+	switch {
 	case newer:
 		return s.store.Update(ctx, finish(b, store.StateFailed, result.Reason, result.Detail, now))
 	case b.Attempt >= s.maxAttempts(b):

@@ -46,8 +46,10 @@ const (
 // (a row's id or one of its merged ids) returns that row unchanged with
 // OutcomeExisting. A manual request is always its own row, due at once. A
 // branch-head request updates the key's pending row of the same branch
-// when there is one (OutcomeMerged), else adds a row due after the quiet
-// window.
+// when there is one (OutcomeMerged), else adds a row. A branch-head row
+// with nothing ahead of it in its key's queue (no running build, no
+// earlier pending row) is due at once; behind another build it waits the
+// quiet window, so a burst of pushes coalesces into it.
 func (s *Scheduler) Submit(ctx context.Context, r Request) (store.Build, Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,12 +94,13 @@ func (s *Scheduler) submitBranchHead(ctx context.Context, r Request, img catalog
 	if err := validateBranchHead(r, img); err != nil {
 		return store.Build{}, "", err
 	}
-	pending, found, err := s.pendingHead(ctx, key{r.Image, r.Environment}, r.Branch)
+	k := key{r.Image, r.Environment}
+	active, err := s.store.ListActive(ctx)
 	if err != nil {
 		return store.Build{}, "", err
 	}
-	if found {
-		merged := mergeHead(pending, r, img.OnPush, now)
+	if pending, found := pendingHead(active, k, r.Branch); found {
+		merged := mergeHead(pending, r, img.OnPush, now, !queuedBehind(active, k, pending.ID))
 		if err := s.store.Update(ctx, merged); err != nil {
 			return store.Build{}, "", err
 		}
@@ -105,7 +108,7 @@ func (s *Scheduler) submitBranchHead(ctx context.Context, r Request, img catalog
 	}
 	b := newBuild(r, now)
 	b.Ref, b.FirstSeenAt = r.SHA, ptr(now)
-	b.NotBefore = ptr(quietUntil(now, now, img.OnPush))
+	b.NotBefore = ptr(notBefore(now, now, img.OnPush, !queuedBehind(active, k, b.ID)))
 	if err := s.store.Insert(ctx, b); err != nil {
 		return store.Build{}, "", err
 	}
@@ -127,26 +130,44 @@ func validateBranchHead(r Request, img catalog.Image) error {
 	return nil
 }
 
-// pendingHead finds the key's queued or waiting branch-head row of branch.
-func (s *Scheduler) pendingHead(ctx context.Context, k key, branch string) (store.Build, bool, error) {
-	active, err := s.store.ListActive(ctx)
-	if err != nil {
-		return store.Build{}, false, err
-	}
+// pendingHead finds, in active, the key's queued or waiting branch-head
+// row of branch.
+func pendingHead(active []store.Build, k key, branch string) (store.Build, bool) {
 	for _, b := range active {
 		if keyOf(b) == k && b.Kind == store.KindBranchHead && b.Branch == branch && isPending(b.State) {
-			return b, true, nil
+			return b, true
 		}
 	}
-	return store.Build{}, false, nil
+	return store.Build{}, false
+}
+
+// queuedBehind reports whether the row id (in active, or about to be
+// added after it) has another build of key k ahead of it: one running, or
+// one pending before it in active's created_at order.
+func queuedBehind(active []store.Build, k key, id string) bool {
+	before := true
+	for _, b := range active {
+		if keyOf(b) != k {
+			continue
+		}
+		if b.ID == id {
+			before = false
+			continue
+		}
+		if b.State == store.StateRunning || (before && isPending(b.State)) {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeHead folds r into the pending row b. The id is always recorded; a
 // SHA the row already has changes nothing else. A newer head (the later
-// arrival) replaces the SHA, goes back to queued at attempt 1 (a retry's
-// failures were the old SHA's) and restarts the quiet window, capped at
+// arrival) replaces the SHA and goes back to queued at attempt 1 (a
+// retry's failures were the old SHA's); it is due at once when the row is
+// first in its queue, else it restarts the quiet window, capped at
 // first_seen_at + maxWaitSeconds.
-func mergeHead(b store.Build, r Request, onPush *catalog.OnPush, now time.Time) store.Build {
+func mergeHead(b store.Build, r Request, onPush *catalog.OnPush, now time.Time, first bool) store.Build {
 	b.MergedIDs = append(slices.Clone(b.MergedIDs), r.ID)
 	if r.SHA == b.SHA {
 		return b
@@ -157,8 +178,16 @@ func mergeHead(b store.Build, r Request, onPush *catalog.OnPush, now time.Time) 
 	}
 	b.Ref, b.SHA = r.SHA, r.SHA
 	b.State, b.Reason, b.Attempt = store.StateQueued, "", 1
-	b.NotBefore = ptr(quietUntil(now, firstSeen, onPush))
+	b.NotBefore = ptr(notBefore(now, firstSeen, onPush, first))
 	return b
+}
+
+// notBefore is now for a row first in its queue, else quietUntil.
+func notBefore(now, firstSeen time.Time, onPush *catalog.OnPush, first bool) time.Time {
+	if first {
+		return now
+	}
+	return quietUntil(now, firstSeen, onPush)
 }
 
 // quietUntil is now + quietSeconds, never later than firstSeen +
