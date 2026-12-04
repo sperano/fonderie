@@ -7,8 +7,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +46,7 @@ func TestClassify(t *testing.T) {
 		{"grpc unavailable on a handshake", status.Error(codes.Unavailable,
 			"connection error: desc = \"transport: authentication handshake failed: tls: failed to verify certificate\""), Refused},
 		{"x509", errors.New("x509: certificate signed by unknown authority"), Refused},
-		{"tls alert", errors.New("remote error: tls: bad certificate"), Refused},
+		{"tls alert", errors.New("remote error: tls: unknown certificate authority"), Refused},
 		{"grpc unauthenticated", status.Error(codes.Unauthenticated, "no client certificate"), Refused},
 		{"grpc permission denied, wrapped", fmt.Errorf("probe: %w", status.Error(codes.PermissionDenied, "denied")), Refused},
 		{"anything else", errors.New("unexpected EOF"), Unreachable},
@@ -258,19 +261,112 @@ func TestRealProbeOfAPoolServerIsHealthy(t *testing.T) {
 	}
 }
 
+// refusalProbes is how many probes TestRealProbeOfAServerRefusingTheClientIsRefused
+// makes: in TLS 1.3 about one in a few hundred came back as a broken pipe.
+const refusalProbes = 50
+
 // TestRealProbeOfAServerRefusingTheClientIsRefused serves a pool server
-// that trusts another CA for its clients.
+// that trusts another CA for its clients: every probe fails the handshake
+// on the server's alert.
 func TestRealProbeOfAServerRefusingTheClientIsRefused(t *testing.T) {
 	pool := builderstest.WritePool(t)
 	cfg := pool.ServerConfig(t)
 	cfg.ClientCAs = x509.NewCertPool()
 	cfg.ClientCAs.AddCert(builderstest.WritePool(t).CA)
 	addr := serveBuildKit(t, cfg)
+	prober := NewClientProber(pool.Dir, slog.New(slog.DiscardHandler))
+	for i := range refusalProbes {
+		ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
+		_, err := prober.Probe(ctx, addr)
+		cancel()
+		if got := Classify(err); got != Refused {
+			t.Fatalf("probe %d: Classify(%v) = %s, want refused", i, err, got)
+		}
+		if !strings.Contains(err.Error(), "remote error: tls: unknown certificate authority") {
+			t.Fatalf("probe %d: err = %v, want the server's unknown certificate authority alert", i, err)
+		}
+	}
+}
+
+// TestRealProbeSpeaksTLS12Only is refused by a pool server requiring TLS
+// 1.3: the probe never negotiates it.
+func TestRealProbeSpeaksTLS12Only(t *testing.T) {
+	pool := builderstest.WritePool(t)
+	cfg := pool.ServerConfig(t)
+	cfg.MinVersion = tls.VersionTLS13
+	addr := serveBuildKit(t, cfg)
 	ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
 	defer cancel()
 	_, err := NewClientProber(pool.Dir, slog.New(slog.DiscardHandler)).Probe(ctx, addr)
 	if got := Classify(err); got != Refused {
 		t.Fatalf("Classify(%v) = %s, want refused", err, got)
+	}
+	if !strings.Contains(err.Error(), "remote error: tls: protocol version not supported") {
+		t.Fatalf("err = %v, want the protocol version refused", err)
+	}
+}
+
+// TestRealProbeVerifiesTheServerName probes a pool server, whose
+// certificate names 127.0.0.1 only, as localhost.
+func TestRealProbeVerifiesTheServerName(t *testing.T) {
+	pool := builderstest.WritePool(t)
+	addr := strings.Replace(serveBuildKit(t, pool.ServerConfig(t)), "127.0.0.1", "localhost", 1)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTestTimeout)
+	defer cancel()
+	_, err := NewClientProber(pool.Dir, slog.New(slog.DiscardHandler)).Probe(ctx, addr)
+	if got := Classify(err); got != Refused {
+		t.Fatalf("Classify(%v) = %s, want refused", err, got)
+	}
+	if !strings.Contains(err.Error(), "x509: certificate is not valid for any names, but wanted to match localhost") {
+		t.Fatalf("err = %v, want the server name rejected", err)
+	}
+}
+
+func TestProbeTLSConfigFailures(t *testing.T) {
+	pool := builderstest.WritePool(t)
+	notPEM := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(notPEM, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	valid := tlsFiles{ServerName: "bk", CA: filepath.Join(pool.Dir, caFile),
+		Cert: filepath.Join(pool.Dir, certFile), Key: filepath.Join(pool.Dir, keyFile)}
+	missing := filepath.Join(pool.Dir, "missing")
+	tests := []struct {
+		name   string
+		edit   func(*tlsFiles)
+		want   string
+		wantIs error
+	}{
+		{"missing CA", func(f *tlsFiles) { f.CA = missing }, "reading the CA certificate: ", fs.ErrNotExist},
+		{"CA without a certificate", func(f *tlsFiles) { f.CA = notPEM }, "no certificate in the CA file " + notPEM, nil},
+		{"missing key", func(f *tlsFiles) { f.Key = missing }, "loading the client certificate: ", fs.ErrNotExist},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			files := valid
+			tt.edit(&files)
+			_, err := probeTLSConfig(files)
+			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+			if tt.wantIs != nil && !errors.Is(err, tt.wantIs) {
+				t.Fatalf("err = %v, want %v", err, tt.wantIs)
+			}
+		})
+	}
+}
+
+func TestProbeTLSConfigPinsTLS12(t *testing.T) {
+	pool := builderstest.WritePool(t)
+	cfg, err := probeTLSConfig(tlsFiles{ServerName: "bk", CA: filepath.Join(pool.Dir, caFile),
+		Cert: filepath.Join(pool.Dir, certFile), Key: filepath.Join(pool.Dir, keyFile)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MinVersion != tls.VersionTLS12 || cfg.MaxVersion != tls.VersionTLS12 || cfg.ServerName != "bk" ||
+		len(cfg.Certificates) != 1 {
+		t.Fatalf("config = versions %x-%x, server name %q, %d certificates; want TLS 1.2 only, bk, 1",
+			cfg.MinVersion, cfg.MaxVersion, cfg.ServerName, len(cfg.Certificates))
 	}
 }
 
