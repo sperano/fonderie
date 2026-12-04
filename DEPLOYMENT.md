@@ -192,8 +192,9 @@ failure to close is logged and leaves the result as it is).
 This is what the runner's `docker buildx inspect --bootstrap` does, except
 that the probe speaks TLS 1.2 only, so the servers must accept it (BuildKit
 does by default): in TLS 1.3 the server checks the client certificate
-after the client's handshake ends, and a refused certificate would come
-back as a broken connection (`unreachable`) as often as `refused`.
+after the client's handshake ends, and a refused certificate would
+sometimes (about one probe in a few hundred) come back as a broken
+connection (`unreachable`) instead of `refused`.
 
 The certificate directory is the `publish` pool client Secret of
 Hollingsworth's `helm/buildkit` (`pools.publish.clients` holding

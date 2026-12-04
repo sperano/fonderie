@@ -55,8 +55,9 @@ type dialFunc func(ctx context.Context, address string, files tlsFiles) (workerL
 
 // probeTLSVersion is the only TLS version a probe speaks. In TLS 1.3 the
 // client's handshake ends before the server checks the client certificate,
-// so a rejection races the client's first write and comes back as a broken
-// pipe or a reset (Unreachable) as often as the server's alert (Refused).
+// so a rejection races the client's first write and sometimes (about one
+// probe in a few hundred) comes back as a broken pipe or a reset
+// (Unreachable) instead of the server's alert (Refused).
 // In TLS 1.2 the server checks it inside the handshake, which then always
 // fails with the alert.
 const probeTLSVersion = tls.VersionTLS12
