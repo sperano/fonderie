@@ -8,15 +8,20 @@ package builders
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/moby/buildkit/client"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 )
 
@@ -48,10 +53,43 @@ type tlsFiles struct {
 // dialFunc opens a BuildKit client: dialBuildKit in production.
 type dialFunc func(ctx context.Context, address string, files tlsFiles) (workerLister, error)
 
+// probeTLSVersion is the only TLS version a probe speaks. In TLS 1.3 the
+// client's handshake ends before the server checks the client certificate,
+// so a rejection races the client's first write and comes back as a broken
+// pipe or a reset (Unreachable) as often as the server's alert (Refused).
+// In TLS 1.2 the server checks it inside the handshake, which then always
+// fails with the alert.
+const probeTLSVersion = tls.VersionTLS12
+
 func dialBuildKit(ctx context.Context, address string, files tlsFiles) (workerLister, error) {
+	cfg, err := probeTLSConfig(files)
+	if err != nil {
+		return nil, err
+	}
+	// The client's own TLS options would negotiate TLS 1.3: these replace
+	// them, as the client applies its custom dial options last.
 	return client.New(ctx, address,
-		client.WithServerConfig(files.ServerName, files.CA),
-		client.WithCredentials(files.Cert, files.Key))
+		client.WithGRPCDialOption(grpc.WithTransportCredentials(credentials.NewTLS(cfg))),
+		client.WithGRPCDialOption(grpc.WithAuthority(files.ServerName)))
+}
+
+// probeTLSConfig verifies the server against files.CA under
+// files.ServerName and presents the client certificate, in TLS 1.2 only.
+func probeTLSConfig(files tlsFiles) (*tls.Config, error) {
+	ca, err := os.ReadFile(files.CA)
+	if err != nil {
+		return nil, fmt.Errorf("reading the CA certificate: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("no certificate in the CA file %s", files.CA)
+	}
+	cert, err := tls.LoadX509KeyPair(files.Cert, files.Key)
+	if err != nil {
+		return nil, fmt.Errorf("loading the client certificate: %w", err)
+	}
+	return &tls.Config{ServerName: files.ServerName, RootCAs: roots, Certificates: []tls.Certificate{cert},
+		MinVersion: probeTLSVersion, MaxVersion: probeTLSVersion}, nil
 }
 
 // ClientProber is the Prober on github.com/moby/buildkit/client, with the

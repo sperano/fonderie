@@ -189,7 +189,11 @@ it connects over mTLS, verifying the server against `ca.crt` under the
 name of the address's host (the runner's `servername=`), presenting
 `tls.crt` / `tls.key`, calls `ListWorkers`, and closes the connection (a
 failure to close is logged and leaves the result as it is).
-This is what the runner's `docker buildx inspect --bootstrap` does.
+This is what the runner's `docker buildx inspect --bootstrap` does, except
+that the probe speaks TLS 1.2 only, so the servers must accept it (BuildKit
+does by default): in TLS 1.3 the server checks the client certificate
+after the client's handshake ends, and a refused certificate would come
+back as a broken connection (`unreachable`) as often as `refused`.
 
 The certificate directory is the `publish` pool client Secret of
 Hollingsworth's `helm/buildkit` (`pools.publish.clients` holding
