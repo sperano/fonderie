@@ -24,6 +24,7 @@ import (
 	"github.com/sperano/fonderie/internal/config"
 	"github.com/sperano/fonderie/internal/github"
 	"github.com/sperano/fonderie/internal/signature"
+	"github.com/sperano/fonderie/internal/store"
 	"github.com/sperano/fonderie/internal/store/storetest"
 )
 
@@ -62,8 +63,17 @@ func TestServeRefusesAGitHubAppKeyThatIsNotPEM(t *testing.T) {
 	}
 }
 
-// fakeGitHub mints installation tokens and answers the branch heads of
-// puckdb and vigie, recording what it was asked.
+// vigieChecksPath is the check runs of vigie's head, which the fake
+// answers with "check" passed and "web" still running.
+const vigieChecksPath = "/repos/sperano/vigie/commits/" + vigieHead + "/check-runs"
+
+// vigieWaitReason is the reason vigie's reconciled build waits with on
+// those check runs.
+const vigieWaitReason = "unfinished required checks: web"
+
+// fakeGitHub mints installation tokens, answers the branch heads of
+// puckdb and vigie and vigie's head check runs, recording what it was
+// asked.
 type fakeGitHub struct {
 	mu   sync.Mutex
 	asks []string
@@ -83,6 +93,11 @@ func (g *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"permissions": github.ReadOnlyPermissions})
 	case r.Method == http.MethodGet && heads[r.URL.Path] != "":
 		_ = json.NewEncoder(w).Encode(map[string]any{"commit": map[string]string{"sha": heads[r.URL.Path]}})
+	case r.Method == http.MethodGet && r.URL.Path == vigieChecksPath:
+		_ = json.NewEncoder(w).Encode(map[string]any{"check_runs": []map[string]any{
+			{"id": 1, "name": "check", "status": "completed", "conclusion": "success"},
+			{"id": 2, "name": "web", "status": "in_progress"},
+		}})
 	default:
 		http.NotFound(w, r)
 	}
@@ -104,9 +119,33 @@ func appKeyFile(t *testing.T, dir string) string {
 		string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})))
 }
 
-// waitForPending reads the event stream until a snapshot holds every id
-// pending, or fails after waitTimeout.
-func waitForPending(t *testing.T, addr net.Addr, ids ...string) {
+// streamBuild is a build as the event stream shows it.
+type streamBuild struct{ ID, State, Reason string }
+
+// streamSnapshot is an event of the stream, its queues' builds only.
+type streamSnapshot struct {
+	Queues []struct {
+		Running *streamBuild
+		Pending []streamBuild
+	}
+}
+
+// find is the build id holds in s, running or pending.
+func (s streamSnapshot) find(id string) (streamBuild, bool) {
+	for _, q := range s.Queues {
+		if q.Running != nil && q.Running.ID == id {
+			return *q.Running, true
+		}
+		if i := slices.IndexFunc(q.Pending, func(b streamBuild) bool { return b.ID == id }); i >= 0 {
+			return q.Pending[i], true
+		}
+	}
+	return streamBuild{}, false
+}
+
+// waitForBuilds reads the event stream until a snapshot shows every build
+// of want, by id, or fails after waitTimeout naming the last snapshot's.
+func waitForBuilds(t *testing.T, addr net.Addr, want ...streamBuild) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
 	defer cancel()
@@ -119,34 +158,34 @@ func waitForPending(t *testing.T, addr net.Addr, ids ...string) {
 	defer resp.Body.Close()
 	lines := bufio.NewScanner(resp.Body)
 	lines.Buffer(nil, 1<<20)
+	var last []streamBuild
 	for lines.Scan() {
 		data, ok := strings.CutPrefix(lines.Text(), "data: ")
 		if !ok {
 			continue
 		}
-		var snap struct {
-			Queues []struct{ Pending []struct{ ID string } }
-		}
+		var snap streamSnapshot
 		if err := json.Unmarshal([]byte(data), &snap); err != nil {
 			t.Fatal(err)
 		}
-		var pending []string
-		for _, q := range snap.Queues {
-			for _, b := range q.Pending {
-				pending = append(pending, b.ID)
-			}
+		last = last[:0]
+		for _, w := range want {
+			got, _ := snap.find(w.ID)
+			last = append(last, got)
 		}
-		if !slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(pending, id) }) {
+		if slices.Equal(last, want) {
 			return
 		}
 	}
-	t.Fatalf("the stream ended without %q pending: %v", ids, lines.Err())
+	t.Fatalf("the stream ended showing %+v, want %+v: %v", last, want, lines.Err())
 }
 
 // TestServeReconcilesAndServesTheWebhook runs serve with a GitHub App on a
 // fake GitHub: once the builds are recovered the reconcile round queues
-// the coalescing images' heads, read with the minted token, and a signed
-// push is queued through the webhook.
+// the coalescing images' heads, read with the minted token. Each is first
+// in its queue, so due at once: puckdb, with no required checks, starts,
+// and vigie waits for its unfinished one. A signed push is then queued
+// through the webhook.
 func TestServeReconcilesAndServesTheWebhook(t *testing.T) {
 	_, dbURL := storetest.Open(t)
 	gh := &fakeGitHub{}
@@ -162,16 +201,19 @@ func TestServeReconcilesAndServesTheWebhook(t *testing.T) {
 	e[config.EnvGitHubAppID], e[config.EnvGitHubAppInstallationID] = "12", "34"
 	e[config.EnvGitHubAppPrivateKeyFile] = appKeyFile(t, dir)
 	addr, stop := startServe(t, e, d)
-	waitForPending(t, addr, puckdbReconcileID, vigieReconcileID)
+	waitForBuilds(t, addr,
+		streamBuild{ID: puckdbReconcileID, State: string(store.StateRunning)},
+		streamBuild{ID: vigieReconcileID, State: string(store.StateWaiting), Reason: vigieWaitReason})
 	assertPushQueued(t, addr)
 	stop()
 	want := []string{
 		"POST /app/installations/34/access_tokens " + "Bearer ",
 		"GET /repos/sperano/puckdb/branches/main Bearer ghs_serve",
 		"GET /repos/sperano/vigie/branches/main Bearer ghs_serve",
+		"GET " + vigieChecksPath + " Bearer ghs_serve",
 	}
 	got := gh.requests()
-	if len(got) < len(want) || !strings.HasPrefix(got[0], want[0]) || !slices.Equal(got[1:3], want[1:]) {
+	if len(got) < len(want) || !strings.HasPrefix(got[0], want[0]) || !slices.Equal(got[1:len(want)], want[1:]) {
 		t.Fatalf("GitHub was asked %q, want a mint (with a JWT) then %q", got, want[1:])
 	}
 }
