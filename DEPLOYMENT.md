@@ -160,8 +160,14 @@ glob are dropped, and a file must remain and, with `include` globs, match
 one. Each is queued as a `branch-head` build of the `after` SHA (id
 `push-<first 12 of after>-<6 hex>`, `source: push`, `requestedBy:
 github:<pusher.name>`); a force push too (the pending build takes the new
-SHA). A deleted branch, a zero `after`, a tag or a push no image matches
-queues nothing. GitHub lists at most 2048 commits in a payload: a push
+SHA). A `branch-head` build (a push or the reconcile) is due at once,
+starting on the next tick, when nothing is ahead of it in its queue (no
+running build, no earlier pending one) at the time it is queued or a newer
+head is merged into it; otherwise it waits the quiet window
+(`onPush.quietSeconds`, restarted by each newer head merged into it,
+capped at `onPush.maxWaitSeconds` after the first), even once the build
+ahead of it ends, so a burst of pushes builds once. A deleted branch, a zero `after`, a tag or a push no
+image matches queues nothing. GitHub lists at most 2048 commits in a payload: a push
 listing that many is logged as a warning, as the files of the commits
 left out are not matched. The answer, 202 `{"builds": [{"id", "image",
 "environment"}, ...]}` (the build carrying each request), comes once every
@@ -277,7 +283,7 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 `state` `queued`, `waiting`, `running`, `succeeded`, `failed`, `superseded`,
 `deferred` or `cancelled`; `result` is the runner's result JSON. A
 `queued` build with no reason of its own whose `notBefore` is still ahead
-(a branch-head build in its quiet window) shows the reason `quiet window
+(a branch-head build queued behind another, in its quiet window) shows the reason `quiet window
 until <notBefore>` (RFC 3339 UTC); it is computed when the build is shown,
 so a stream event keeps it until the next event even after the window
 ends.

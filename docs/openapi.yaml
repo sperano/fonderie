@@ -47,7 +47,7 @@ components:
           description: >-
             the one-line cause shown with the build; a queued build with no
             reason of its own whose notBefore is still ahead (a branch-head
-            build in its quiet window) shows `quiet window until <notBefore>`
+            build queued behind another, in its quiet window) shows `quiet window until <notBefore>`
             (RFC 3339 UTC), computed when it is shown
         requestedBy: {type: string}
         source: {type: string, enum: [api, push, reconcile]}

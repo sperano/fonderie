@@ -1,7 +1,8 @@
 // Package queue is fonderie's scheduler: one FIFO queue per key (image,
 // environment) over the store, at most one running build per key,
 // branch-head requests coalesced into one pending row per key and branch,
-// gated by a quiet window and the catalogue's required checks. It talks to
+// gated by the catalogue's required checks and, behind another build of
+// their key, by a quiet window. It talks to
 // neither Kubernetes nor GitHub: starting a build goes through a Runner,
 // check runs through Heads. The store is the truth; the scheduler keeps no
 // state of its own between calls. One mutex serializes its store reads and

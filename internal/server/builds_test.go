@@ -235,6 +235,14 @@ func TestQueuesFailureIsAnInternalError(t *testing.T) {
 
 func TestGetBuildShowsTheQuietWindowUntilItEnds(t *testing.T) {
 	h := newAPI(t, nil)
+	// p1 queues behind the running r0, so it waits the quiet window.
+	r0 := `{"id": "r0", "image": "web", "environment": "prod", "ref": "main", "requestedBy": "eric"}`
+	if rec := h.post(t, r0); rec.Code != http.StatusCreated {
+		t.Fatalf("submit r0 = %d %s", rec.Code, rec.Body)
+	}
+	if err := h.sched.Tick(context.Background(), h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
 	_, _, err := h.sched.Submit(context.Background(), queue.Request{
 		ID: "p1", Image: "web", Environment: "prod", Kind: store.KindBranchHead,
 		Branch: "main", SHA: "abc123", RequestedBy: "github", Source: store.SourcePush,

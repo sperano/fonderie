@@ -32,7 +32,9 @@ func TestTickStartsADueRow(t *testing.T) {
 func TestTickWaitsForNotBefore(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
 		h.passChecks(shaA)
+		h.occupy(t, "app")
 		h.submit(t, push("p1", "main", shaA))
+		h.complete(t, "m0", queue.StatusSucceeded, "")
 		h.clock.Advance(quiet - time.Second)
 		h.tick(t)
 		wantState(t, h.get(t, "p1"), store.StateQueued, "")
