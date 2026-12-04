@@ -48,8 +48,9 @@ const (
 // branch-head request updates the key's pending row of the same branch
 // when there is one (OutcomeMerged), else adds a row. A branch-head row
 // with nothing ahead of it in its key's queue (no running build, no
-// earlier pending row) is due at once; behind another build it waits the
-// quiet window, so a burst of pushes coalesces into it.
+// earlier pending row) when it is added or a newer head is merged into it
+// is due at once; otherwise it waits the quiet window, even once the build
+// ahead of it ends, so a burst of pushes coalesces into it.
 func (s *Scheduler) Submit(ctx context.Context, r Request) (store.Build, Outcome, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -142,8 +143,8 @@ func pendingHead(active []store.Build, k key, branch string) (store.Build, bool)
 }
 
 // queuedBehind reports whether the row id (in active, or about to be
-// added after it) has another build of key k ahead of it: one running, or
-// one pending before it in active's created_at order.
+// added after it) has another build of key k in the way: any running
+// one, or one pending before it in active's created_at order.
 func queuedBehind(active []store.Build, k key, id string) bool {
 	before := true
 	for _, b := range active {

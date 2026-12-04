@@ -160,12 +160,13 @@ glob are dropped, and a file must remain and, with `include` globs, match
 one. Each is queued as a `branch-head` build of the `after` SHA (id
 `push-<first 12 of after>-<6 hex>`, `source: push`, `requestedBy:
 github:<pusher.name>`); a force push too (the pending build takes the new
-SHA). A `branch-head` build (a push or the reconcile) with nothing ahead
-of it in its queue (no running build, no earlier pending one) is due at
-once and starts on the next tick; behind another build it waits the quiet
-window (`onPush.quietSeconds`, restarted by each newer head merged into
-it, capped at `onPush.maxWaitSeconds` after the first), so a burst of
-pushes builds once. A deleted branch, a zero `after`, a tag or a push no
+SHA). A `branch-head` build (a push or the reconcile) is due at once,
+starting on the next tick, when nothing is ahead of it in its queue (no
+running build, no earlier pending one) at the time it is queued or a newer
+head is merged into it; otherwise it waits the quiet window
+(`onPush.quietSeconds`, restarted by each newer head merged into it,
+capped at `onPush.maxWaitSeconds` after the first), even once the build
+ahead of it ends, so a burst of pushes builds once. A deleted branch, a zero `after`, a tag or a push no
 image matches queues nothing. GitHub lists at most 2048 commits in a payload: a push
 listing that many is logged as a warning, as the files of the commits
 left out are not matched. The answer, 202 `{"builds": [{"id", "image",

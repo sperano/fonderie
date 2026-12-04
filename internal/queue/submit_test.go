@@ -168,6 +168,21 @@ func TestANewHeadMergedIntoTheFirstRowKeepsItDueAtOnce(t *testing.T) {
 	})
 }
 
+func TestANewHeadMergedIntoTheFirstRowIgnoresALaterPendingBuild(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, push("p1", "main", shaA))
+		h.clock.Advance(time.Second)
+		h.submit(t, manual("m1", "app", "prod"))
+		h.clock.Advance(time.Second)
+		h.submit(t, push("p2", "main", shaB))
+		got := h.get(t, "p1")
+		if got.SHA != shaB {
+			t.Fatalf("sha = %s, want %s", got.SHA, shaB)
+		}
+		wantTime(t, "not_before", got.NotBefore, t0.Add(2*time.Second))
+	})
+}
+
 func TestANewHeadMergedOnceTheRowIsFirstIsDueAtOnce(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
 		h.occupy(t, "app")
