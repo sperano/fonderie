@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sperano/fonderie/internal/queue"
 )
 
 const testDatabaseURL = "postgres://fonderie@db/fonderie"
@@ -72,6 +74,8 @@ func TestLoadDefaults(t *testing.T) {
 		ReconcileInterval:    15 * time.Minute,
 		BuilderProbeInterval: time.Minute,
 		TickInterval:         10 * time.Second,
+		RetryBaseDelay:       time.Minute,
+		RetryMaxDelay:        30 * time.Minute,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("Load = %+v, want %+v", c, want)
@@ -101,6 +105,8 @@ func TestLoadEveryVariable(t *testing.T) {
 		EnvBuildKitCertDir:         certs,
 		EnvBuilderProbeInterval:    "30s",
 		EnvTickInterval:            "2s",
+		EnvRetryBaseDelay:          "20s",
+		EnvRetryMaxDelay:           "20s",
 	}
 	c, err := Load(e.get)
 	if err != nil {
@@ -123,6 +129,8 @@ func TestLoadEveryVariable(t *testing.T) {
 		BuildKitCertDir:         certs,
 		BuilderProbeInterval:    30 * time.Second,
 		TickInterval:            2 * time.Second,
+		RetryBaseDelay:          20 * time.Second,
+		RetryMaxDelay:           20 * time.Second,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("Load =\n%+v\nwant\n%+v", c, want)
@@ -176,6 +184,10 @@ func TestLoadRefusesInvalidValues(t *testing.T) {
 		{"tick not a duration", env{EnvTickInterval: "fast"}, `FONDERIE_TICK_INTERVAL: "fast" is not a positive duration (such as 15m)`},
 		{"tick zero", env{EnvTickInterval: "0s"}, `FONDERIE_TICK_INTERVAL: "0s" is not a positive duration (such as 15m)`},
 		{"probe negative", env{EnvBuilderProbeInterval: "-1m"}, `FONDERIE_BUILDER_PROBE_INTERVAL: "-1m" is not a positive duration (such as 15m)`},
+		{"retry base zero", env{EnvRetryBaseDelay: "0s"}, `FONDERIE_RETRY_BASE_DELAY: "0s" is not a positive duration (such as 15m)`},
+		{"retry max not a duration", env{EnvRetryMaxDelay: "later"}, `FONDERIE_RETRY_MAX_DELAY: "later" is not a positive duration (such as 15m)`},
+		{"retry max below base", env{EnvRetryBaseDelay: "2m", EnvRetryMaxDelay: "1m"}, `FONDERIE_RETRY_MAX_DELAY (1m0s) is below FONDERIE_RETRY_BASE_DELAY (2m0s)`},
+		{"retry max below the default base", env{EnvRetryMaxDelay: "30s"}, `FONDERIE_RETRY_MAX_DELAY (30s) is below FONDERIE_RETRY_BASE_DELAY (1m0s)`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -294,5 +306,12 @@ func TestLoadBuildKitCertDir(t *testing.T) {
 				t.Fatalf("err = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBackoffCarriesTheRetryDelays(t *testing.T) {
+	c := Config{RetryBaseDelay: 20 * time.Second, RetryMaxDelay: time.Hour}
+	if got, want := c.Backoff(), (queue.Backoff{Base: 20 * time.Second, Max: time.Hour}); got != want {
+		t.Fatalf("Backoff = %+v, want %+v", got, want)
 	}
 }

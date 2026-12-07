@@ -93,10 +93,11 @@ func TestAFailedBranchHeadIsRetriedUntilMaxAttempts(t *testing.T) {
 		retry := h.get(t, "p1")
 		wantState(t, retry, store.StateQueued, "attempt 1 failed: bake failed")
 		wantNil(t, "started_at", retry.StartedAt)
-		wantNil(t, "not_before", retry.NotBefore)
+		wantTime(t, "not_before", retry.NotBefore, h.clock.Now().Add(queue.DefaultRetryBaseDelay))
 		if retry.Attempt != 2 || retry.TaskName != "" || retry.TaskUID != "" || retry.SHA != shaA {
 			t.Fatalf("retry = %+v, want attempt 2 of %s, no task", retry, shaA)
 		}
+		h.clock.Advance(queue.DefaultRetryBaseDelay)
 		h.tick(t)
 		again := h.get(t, "p1")
 		if again.State != store.StateRunning || again.TaskName != queuetest.TaskName("p1", maxAttempts) ||

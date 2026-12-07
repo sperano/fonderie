@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sperano/fonderie/internal/queue"
 )
 
 // The environment variables, as DEPLOYMENT.md lists them.
@@ -35,6 +37,8 @@ const (
 	EnvLucarneURL              = "FONDERIE_LUCARNE_URL"
 	EnvLucarneCluster          = "FONDERIE_LUCARNE_CLUSTER"
 	EnvSillageURL              = "FONDERIE_SILLAGE_URL"
+	EnvRetryBaseDelay          = "FONDERIE_RETRY_BASE_DELAY"
+	EnvRetryMaxDelay           = "FONDERIE_RETRY_MAX_DELAY"
 )
 
 // The defaults of the optional variables.
@@ -44,6 +48,8 @@ const (
 	DefaultReconcileInterval    = 15 * time.Minute
 	DefaultBuilderProbeInterval = time.Minute
 	DefaultTickInterval         = 10 * time.Second
+	DefaultRetryBaseDelay       = queue.DefaultRetryBaseDelay
+	DefaultRetryMaxDelay        = queue.DefaultRetryMaxDelay
 )
 
 // maxPort is the highest TCP port.
@@ -82,6 +88,11 @@ type Config struct {
 	LucarneURL     string
 	LucarneCluster string
 	SillageURL     string
+	// RetryBaseDelay and RetryMaxDelay are the retry backoff of a failed
+	// branch-head build (queue.Backoff); RetryMaxDelay is at least
+	// RetryBaseDelay.
+	RetryBaseDelay time.Duration
+	RetryMaxDelay  time.Duration
 }
 
 // BuilderProbesEnabled reports whether the BuildKit servers are configured.
@@ -122,6 +133,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c.TickInterval = interval(getenv, EnvTickInterval, DefaultTickInterval, note)
 	note(c.loadBuildKit(getenv))
 	note(c.loadLinks(getenv))
+	note(c.loadRetry(getenv))
 	return c, errors.Join(errs...)
 }
 
@@ -182,6 +194,25 @@ func interval(getenv func(string) string, name string, def time.Duration, note f
 		return def
 	}
 	return d
+}
+
+// loadRetry reads the retry delays: each a positive duration, the maximum
+// not below the base.
+func (c *Config) loadRetry(getenv func(string) string) error {
+	var errs []error
+	note := func(err error) { errs = append(errs, err) }
+	c.RetryBaseDelay = interval(getenv, EnvRetryBaseDelay, DefaultRetryBaseDelay, note)
+	c.RetryMaxDelay = interval(getenv, EnvRetryMaxDelay, DefaultRetryMaxDelay, note)
+	if len(errs) == 0 && c.RetryMaxDelay < c.RetryBaseDelay {
+		note(fmt.Errorf("%s (%s) is below %s (%s)", EnvRetryMaxDelay, c.RetryMaxDelay,
+			EnvRetryBaseDelay, c.RetryBaseDelay))
+	}
+	return errors.Join(errs...)
+}
+
+// Backoff is the scheduler's retry backoff.
+func (c Config) Backoff() queue.Backoff {
+	return queue.Backoff{Base: c.RetryBaseDelay, Max: c.RetryMaxDelay}
 }
 
 // loadGitHubApp reads the App's three variables: all set or none.

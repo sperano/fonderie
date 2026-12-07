@@ -3,6 +3,7 @@ package kelos
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -64,6 +65,48 @@ func TestParseResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseResultReadsTheFailureClassification(t *testing.T) {
+	seconds := func(n int64) *time.Duration { d := time.Duration(n) * time.Second; return &d }
+	const failed = `{"status":"failed","step":"publication","error":"429"`
+	cases := map[string]struct {
+		raw   string
+		class string
+		after *time.Duration
+	}{
+		"rate limited with a delay":  {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":30}`, queue.FailureRegistryRateLimited, seconds(30)},
+		"zero delay":                 {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":0}`, queue.FailureRegistryRateLimited, seconds(0)},
+		"largest delay":              {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":9223372036}`, queue.FailureRegistryRateLimited, seconds(maxRetryAfterSeconds)},
+		"rate limited without delay": {failed + `,"failureClass":"registry-rate-limited"}`, queue.FailureRegistryRateLimited, nil},
+		"unclassified":               {failed + `}`, "", nil},
+		"unknown class kept":         {failed + `,"failureClass":"registry-gone","retryAfterSeconds":5}`, "registry-gone", seconds(5)},
+		"class not a string":         {failed + `,"failureClass":7,"retryAfterSeconds":5}`, "", seconds(5)},
+		"class null":                 {failed + `,"failureClass":null}`, "", nil},
+		"delay a string":             {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":"30"}`, queue.FailureRegistryRateLimited, nil},
+		"delay negative":             {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":-1}`, queue.FailureRegistryRateLimited, nil},
+		"delay fractional":           {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":1.5}`, queue.FailureRegistryRateLimited, nil},
+		"delay exponent":             {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":3e1}`, queue.FailureRegistryRateLimited, nil},
+		"delay past a Duration":      {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":9223372037}`, queue.FailureRegistryRateLimited, nil},
+		"delay past an int64":        {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":99999999999999999999}`, queue.FailureRegistryRateLimited, nil},
+		"delay null":                 {failed + `,"failureClass":"registry-rate-limited","retryAfterSeconds":null}`, queue.FailureRegistryRateLimited, nil},
+		"not read on a success":      {`{"status":"succeeded","failureClass":"registry-rate-limited","retryAfterSeconds":30}`, "", nil},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := ParseResult(endedTask("t", PhaseFailed, c.raw))
+			if got.FailureClass != c.class || !sameDuration(got.RetryAfter, c.after) {
+				t.Fatalf("ParseResult = class %q after %v, want %q %v", got.FailureClass, got.RetryAfter, c.class, c.after)
+			}
+			if string(got.Detail) != c.raw {
+				t.Fatalf("Detail = %s, want the whole result", got.Detail)
+			}
+		})
+	}
+}
+
+func sameDuration(a, b *time.Duration) bool {
+	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
 func TestParseResultTruncatesALongError(t *testing.T) {

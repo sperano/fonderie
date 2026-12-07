@@ -54,7 +54,12 @@ components:
         attempt: {type: integer, minimum: 1}
         taskName: {type: string}
         createdAt: {type: string, format: date-time}
-        notBefore: {type: string, format: date-time}
+        notBefore:
+          type: string
+          format: date-time
+          description: >-
+            when a queued build may start: the end of a branch-head build's
+            quiet window, or of a retried build's backoff
         firstSeenAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time}
         finishedAt: {type: string, format: date-time}
