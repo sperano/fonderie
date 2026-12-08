@@ -14,7 +14,9 @@ import (
 
 // Completed records the end of a running build's Task. A failed
 // branch-head build is queued again for the same SHA with attempt+1, due
-// at once, until its image's maxAttempts; the last failure is recorded
+// once the scheduler's Backoff delay for the failed attempt has passed
+// (persisted as its not_before, so it holds across a restart), until its
+// image's maxAttempts; the last failure is recorded
 // failed with reason retry-exhausted. It is not retried when a newer head
 // of its branch is already pending: that row builds instead. A manual
 // build is never retried. ErrNotRunning when the build is not running or
@@ -56,7 +58,8 @@ func (s *Scheduler) failHead(ctx context.Context, b store.Build, result Result) 
 	retry := b
 	retry.State, retry.Attempt = store.StateQueued, b.Attempt+1
 	retry.Reason = fmt.Sprintf("attempt %d failed: %s", b.Attempt, result.Reason)
-	retry.StartedAt, retry.TaskName, retry.TaskUID, retry.NotBefore, retry.Result = nil, "", "", nil, nil
+	retry.StartedAt, retry.TaskName, retry.TaskUID, retry.Result = nil, "", "", nil
+	retry.NotBefore = ptr(now.Add(s.backoff.Delay(b.Attempt, result)))
 	return s.store.Update(ctx, retry)
 }
 

@@ -110,6 +110,13 @@ type Result struct {
 	Reason string
 	// Detail is the runner's result JSON, stored as the build's result.
 	Detail json.RawMessage
+	// FailureClass is the runner's failureClass of a failure: empty when
+	// it gave none (or a malformed one), FailureRegistryRateLimited for
+	// the one class the scheduler knows.
+	FailureClass string
+	// RetryAfter is the delay the runner reported the registry asked for
+	// (retryAfterSeconds); nil when it gave none (or a malformed one).
+	RetryAfter *time.Duration
 }
 
 // Task names a build's Task: its UID is empty when the API did not give
@@ -155,14 +162,18 @@ type Scheduler struct {
 	clock   Clock
 	// cleanupTimeout is startCleanupTimeout; tests shorten it.
 	cleanupTimeout time.Duration
+	backoff        Backoff
 	changes        changes
 }
 
 // New returns a scheduler over st. Its writes to st signal the
 // subscribers (Subscribe).
-func New(st Store, runner Runner, heads Heads, cat Catalog, clock Clock) *Scheduler {
+func New(st Store, runner Runner, heads Heads, cat Catalog, clock Clock, opts ...Option) *Scheduler {
 	s := &Scheduler{runner: runner, heads: heads, catalog: cat, clock: clock,
-		cleanupTimeout: startCleanupTimeout}
+		cleanupTimeout: startCleanupTimeout, backoff: DefaultBackoff}
+	for _, opt := range opts {
+		opt(s)
+	}
 	s.store = notifyingStore{Store: st, changed: s.changes.publish}
 	return s
 }

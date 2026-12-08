@@ -55,26 +55,26 @@ type harness struct {
 // eachStore runs fn on a scheduler over the in-memory store and, when
 // FONDERIE_TEST_DATABASE_URL is set, over Postgres: one suite, so the fake
 // cannot drift from the real store.
-func eachStore(t *testing.T, fn func(t *testing.T, h *harness)) {
+func eachStore(t *testing.T, fn func(t *testing.T, h *harness), opts ...queue.Option) {
 	t.Helper()
 	t.Run("memory", func(t *testing.T) {
 		clock := queuetest.NewClock(t0)
-		fn(t, newHarness(t, queuetest.NewMemStore(clock.Now), clock))
+		fn(t, newHarness(t, queuetest.NewMemStore(clock.Now), clock, opts...))
 	})
 	t.Run("postgres", func(t *testing.T) {
 		st, _ := storetest.Open(t)
-		fn(t, newHarness(t, st, queuetest.NewClock(t0)))
+		fn(t, newHarness(t, st, queuetest.NewClock(t0), opts...))
 	})
 }
 
-func newHarness(t *testing.T, st queue.Store, clock *queuetest.Clock) *harness {
+func newHarness(t *testing.T, st queue.Store, clock *queuetest.Clock, opts ...queue.Option) *harness {
 	t.Helper()
 	cat, err := catalog.Load([]byte(testCatalog))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{store: st, clock: clock, runner: &queuetest.Runner{}, heads: queuetest.NewHeads()}
-	h.s = queue.New(st, h.runner, h.heads, cat, clock)
+	h.s = queue.New(st, h.runner, h.heads, cat, clock, opts...)
 	return h
 }
 

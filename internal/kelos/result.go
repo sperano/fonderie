@@ -3,6 +3,9 @@ package kelos
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
+	"time"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -58,6 +61,20 @@ type runnerResult struct {
 	Reason string `json:"reason"`
 }
 
+// runnerFailure is the runner's machine-readable failure classification
+// (helm/kelos README, image_build.py finish): failureClass names a
+// transient cause, retryAfterSeconds the registry's requested delay in
+// whole seconds. Each is read on its own and dropped when malformed, so a
+// bad one never costs the rest of the result.
+type runnerFailure struct {
+	FailureClass      json.RawMessage `json:"failureClass"`
+	RetryAfterSeconds json.RawMessage `json:"retryAfterSeconds"`
+}
+
+// maxRetryAfterSeconds is the largest retryAfterSeconds a time.Duration
+// holds; a larger one is malformed.
+const maxRetryAfterSeconds = math.MaxInt64 / int64(time.Second)
+
 // Terminal reports a Task whose phase ended it.
 func Terminal(task *unstructured.Unstructured) bool {
 	phase, _, _ := unstructured.NestedString(task.Object, "status", "phase")
@@ -87,10 +104,35 @@ func ParseResult(task *unstructured.Unstructured) queue.Result {
 		out.Status, out.Reason = queue.StatusFailed, fmt.Sprintf("unknown result status %q", r.Status)
 	case status == queue.StatusFailed:
 		out.Status, out.Reason = status, failureReason(r)
+		out.FailureClass, out.RetryAfter = parseFailure(raw)
 	default:
 		out.Status, out.Reason = status, truncate(r.Reason)
 	}
 	return out
+}
+
+// parseFailure reads a failed result's failureClass (empty unless a JSON
+// string) and retryAfterSeconds (nil unless a JSON integer from 0 to
+// maxRetryAfterSeconds, written without a fraction or an exponent).
+func parseFailure(raw string) (string, *time.Duration) {
+	var f runnerFailure
+	if json.Unmarshal([]byte(raw), &f) != nil {
+		return "", nil
+	}
+	var class string
+	if json.Unmarshal(f.FailureClass, &class) != nil {
+		class = ""
+	}
+	return class, retryAfter(f.RetryAfterSeconds)
+}
+
+func retryAfter(raw json.RawMessage) *time.Duration {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || n < 0 || n > maxRetryAfterSeconds {
+		return nil
+	}
+	d := time.Duration(n) * time.Second
+	return &d
 }
 
 // failureReason is "<step>: <error>", the error alone without a step.

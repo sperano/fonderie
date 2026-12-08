@@ -66,7 +66,7 @@ func TestCancelOfABuildRetriedAndRestartedDuringStopStopsTheRetry(t *testing.T) 
 			if err != nil {
 				t.Errorf("Completed during Stop: %v", err)
 			}
-			if err := h.s.Tick(context.Background(), h.clock.Now()); err != nil {
+			if err := h.s.Tick(context.Background(), h.clock.Advance(queue.DefaultRetryBaseDelay)); err != nil {
 				t.Errorf("Tick during Stop: %v", err)
 			}
 		}

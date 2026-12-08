@@ -87,6 +87,25 @@ the dispatch key, API token and webhook secret files are read per request
 | `FONDERIE_LUCARNE_URL` | unset | Lucarne's base URL (`https://lucarne.spe.quebec`): each build's `links.lucarne` (below); unset, none |
 | `FONDERIE_LUCARNE_CLUSTER` | unset | the cluster name Lucarne serves (its `cluster`, a DNS label), set with `FONDERIE_LUCARNE_URL` |
 | `FONDERIE_SILLAGE_URL` | unset | Sillage's base URL (`https://sillage.spe.quebec`): each build's `links.sillage` (below); unset, none |
+| `FONDERIE_RETRY_BASE_DELAY` | `1m` | how long a failed branch-head build waits before its second attempt; each later attempt waits twice the one before (a Go duration, positive) |
+| `FONDERIE_RETRY_MAX_DELAY` | `30m` | the longest wait before a retry, a registry's requested delay included (a Go duration, positive, not below `FONDERIE_RETRY_BASE_DELAY`) |
+
+**Retries.** A failed `branch-head` build is queued again for the same
+SHA at `attempt + 1`, up to its image's `onPush.maxAttempts`; its last
+failure is `failed` with the reason `retry-exhausted`. A `manual` build is
+never retried, and a failed build is not retried when a newer head of its
+branch is already pending. The retry waits, as its `notBefore` (stored, so
+a restart keeps it), `FONDERIE_RETRY_BASE_DELAY` after attempt 1, doubled
+for each later attempt, never more than `FONDERIE_RETRY_MAX_DELAY`. When
+the runner's result says `"failureClass": "registry-rate-limited"` with a
+`retryAfterSeconds` (a non-negative JSON integer), the retry waits that
+long instead when it is longer, still within `FONDERIE_RETRY_MAX_DELAY`.
+Any other failure (no `failureClass`, another class, a Task that ended
+without a result, past its deadline or deleted) waits the doubling delay
+alone, and so does a rate limit without a valid `retryAfterSeconds` (a
+string, a negative or fractional number). A newer head merged into a
+waiting retry restarts it at attempt 1, due at once when nothing is ahead
+of it in its queue.
 
 `FONDERIE_BUILDKIT_SERVERS` and `FONDERIE_BUILDKIT_CERT_DIR` are set
 together (probes on) or both left unset (probes off); one without the other
@@ -292,6 +311,9 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 until <notBefore>` (RFC 3339 UTC); it is computed when the build is shown,
 so a stream event keeps it until the next event even after the window
 ends.
+A retried build is `queued` at its next `attempt`, with the reason
+`attempt <n> failed: <cause>` and its retry time as `notBefore`
+("Retries", above).
 
 `links` points at the build's current Task (its latest attempt; a retry
 clears them until the next Task exists): `lucarne` is the run in Lucarne,
