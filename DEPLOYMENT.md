@@ -151,11 +151,18 @@ error for 30 s before the next mint. A token or a key is never logged. It reads:
   `checks_problem`; `success`, `neutral` and `skipped` pass), until they
   pass;
 - the head of every `onPush` branch of every image with `onPush.coalesce`
-  (`GET /repos/{r}/branches/{b}`, `commit.sha`), for the reconcile.
+  (`GET /repos/{r}/branches/{b}`, `commit.sha`), for the reconcile;
+- the files a push changed, when an image it may build has
+  `onPush.filePatterns` (`GET /repos/{r}/compare/{before}...{after}?per_page=1`,
+  and, when `after` is `behind` or `diverged` from `before`, as after a
+  force push, also `{after}...{before}`): one or two calls per such
+  delivery ("Push webhook", below).
 
 Without an App, a build gated on required checks waits (`reading checks:
-no GitHub App is configured: check runs are not read`) and the reconcile
-is off (logged at start). Network: fonderie needs public HTTPS egress to
+no GitHub App is configured: check runs are not read`), the reconcile
+is off (logged at start), and every push builds every image of its
+branch, file patterns or not (`no GitHub App is configured: changed files
+are not read`). Network: fonderie needs public HTTPS egress to
 `api.github.com` only (GitHub's deliveries come in through the webhook
 proxy).
 
@@ -182,11 +189,23 @@ wrong one, or with no secret configured), body at most 1 MiB (413). Only
 `{"ignored": "<event>"}`. A push builds every catalogued image whose
 `repository` is the payload's `repository.full_name`, whose
 `onPush.branches` holds the pushed `refs/heads/<branch>`, and, when it has
-`onPush.filePatterns`, whose patterns admit the changed files (the
-`added`, `modified` and `removed` of every commit and of `head_commit`),
-with Kelos' rule and doublestar globs: the files matching an `exclude`
-glob are dropped, and a file must remain and, with `include` globs, match
-one. Each is queued as a `branch-head` build of the `after` SHA (id
+`onPush.filePatterns`, whose patterns admit the changed files, with
+Kelos' rule and doublestar globs: the files matching an `exclude` glob
+are dropped, and a file must remain and, with `include` globs, match one.
+The changed files are the net change from `before` to `after`, read from
+GitHub's compare API (above), each file whose content differs, a renamed
+file under both names; not the payload's commits, whose merge commits
+list every file merged in from another branch. For a fast-forward push,
+that is `before...after`; when `after` is behind or diverged from
+`before` (a force push), the files of `after...before` are added, so a
+file the dropped commits changed counts too. When the net change cannot
+be read complete (a created branch or a zero `before`, a malformed
+`before`, a failed or undecodable comparison, an unknown compare status,
+a comparison listing GitHub's maximum of 300 files, or no App), the push
+builds every image of its repository and branch, file patterns or not,
+and logs a warning naming the cause: a build is never missed for want of
+the file list. A push whose candidate images have no file patterns calls
+GitHub for nothing. Each is queued as a `branch-head` build of the `after` SHA (id
 `push-<first 12 of after>-<6 hex>`, `source: push`, `requestedBy:
 github:<pusher.name>`); a force push too (the pending build takes the new
 SHA). A `branch-head` build (a push or the reconcile) is due at once,
@@ -196,9 +215,7 @@ head is merged into it; otherwise it waits the quiet window
 (`onPush.quietSeconds`, restarted by each newer head merged into it,
 capped at `onPush.maxWaitSeconds` after the first), even once the build
 ahead of it ends, so a burst of pushes builds once. A deleted branch, a zero `after`, a tag or a push no
-image matches queues nothing. GitHub lists at most 2048 commits in a payload: a push
-listing that many is logged as a warning, as the files of the commits
-left out are not matched. The answer, 202 `{"builds": [{"id", "image",
+image matches queues nothing. The answer, 202 `{"builds": [{"id", "image",
 "environment"}, ...]}` (the build carrying each request), comes once every
 build is stored; 400 for a body that does not decode as a push payload,
 500 `internal

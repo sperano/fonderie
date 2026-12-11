@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sperano/fonderie/internal/catalog"
@@ -32,10 +33,8 @@ const (
 	requesterPrefix = "github:"
 	// unknownPusher is the pusher of a payload that names none.
 	unknownPusher = "unknown"
-	// MaxPushCommits is how many commits GitHub lists in a push payload
-	// at most; a push of more leaves the rest out.
-	MaxPushCommits = 2048
-	// zeroSHA is the after of a push that deleted its branch.
+	// zeroSHA is the after of a push that deleted its branch, and the
+	// before of one that created it.
 	zeroSHA = "0000000000000000000000000000000000000000"
 )
 
@@ -49,6 +48,19 @@ type Images interface {
 	Images() []catalog.Image
 }
 
+// Comparer reads the files changed between two commits: *Heads.
+type Comparer interface {
+	ChangedFiles(ctx context.Context, repository, base, head string) ([]string, error)
+}
+
+// errBranchCreated is the net change of a push that created its branch:
+// it has no before to compare with.
+var errBranchCreated = errors.New("the push created its branch: there is no before to compare with")
+
+// errMalformedBefore is the net change of a push whose before is not a
+// commit SHA.
+var errMalformedBefore = errors.New("the push's before is not a commit SHA")
+
 // Webhook serves POST /webhook/github: GitHub push deliveries become
 // branch-head requests of the images they build.
 type Webhook struct {
@@ -57,7 +69,9 @@ type Webhook struct {
 	SecretFile string
 	Catalog    Images
 	Queue      Submitter
-	Log        *slog.Logger
+	// Files reads a push's net changed files.
+	Files Comparer
+	Log   *slog.Logger
 }
 
 // Enqueued is one build a delivery queued (or found already queued).
@@ -143,12 +157,8 @@ func (h *Webhook) enqueue(ctx context.Context, push pushEvent) ([]Enqueued, erro
 	if push.Deleted || push.After == zeroSHA || !ValidSHA(push.After) {
 		return builds, nil
 	}
-	if len(push.Commits) >= MaxPushCommits {
-		h.Log.Warn("the push lists GitHub's maximum of commits: files changed only in the commits it left out are not matched",
-			"repository", push.Repository.FullName, "ref", push.Ref, "after", push.After, "commits", len(push.Commits))
-	}
 	branch, _ := push.branch()
-	for _, img := range matchingImages(h.Catalog.Images(), push) {
+	for _, img := range h.selectImages(ctx, push) {
 		b, _, err := h.Queue.Submit(ctx, pushRequest(img, branch, push))
 		if err != nil {
 			return nil, err
@@ -156,6 +166,39 @@ func (h *Webhook) enqueue(ctx context.Context, push pushEvent) ([]Enqueued, erro
 		builds = append(builds, Enqueued{ID: b.ID, Image: img.Name, Environment: img.Environment})
 	}
 	return builds, nil
+}
+
+// selectImages lists the images push builds: of its repository and
+// branch, those without onPush.filePatterns, and those whose patterns
+// admit the push's net change (before to after, read from GitHub only
+// when an image has patterns). The payload's commit files are not used:
+// a merge commit lists every file it brought in, so merging main into a
+// branch and the branch back would build images the push did not change.
+// When the net change is unknown (a created branch, a failed or truncated
+// comparison), every image of the repository and branch is built, logged
+// as a warning: a needed build is never left out.
+func (h *Webhook) selectImages(ctx context.Context, push pushEvent) []catalog.Image {
+	images := pushImages(h.Catalog.Images(), push)
+	if !slices.ContainsFunc(images, hasFilePatterns) {
+		return images
+	}
+	files, err := h.netFiles(ctx, push)
+	if err != nil {
+		h.Log.Warn("the push's changed files are unknown: every image of its branch is queued",
+			"repository", push.Repository.FullName, "ref", push.Ref, "after", push.After, "err", err)
+		return images
+	}
+	return admitted(images, files)
+}
+
+func (h *Webhook) netFiles(ctx context.Context, push pushEvent) ([]string, error) {
+	switch {
+	case push.Created || push.Before == zeroSHA:
+		return nil, errBranchCreated
+	case !ValidSHA(push.Before):
+		return nil, errMalformedBefore
+	}
+	return h.Files.ChangedFiles(ctx, push.Repository.FullName, push.Before, push.After)
 }
 
 func pushRequest(img catalog.Image, branch string, push pushEvent) queue.Request {

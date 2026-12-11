@@ -246,3 +246,20 @@ func TestWithoutAnAppCheckRunsAreNotRead(t *testing.T) {
 		t.Fatalf("Checks = %v, %v; want errNoGitHubApp", runs, err)
 	}
 }
+
+func TestWithoutAnAppChangedFilesAreNotRead(t *testing.T) {
+	files, err := noHeads{}.ChangedFiles(context.Background(), "sperano/hollingsworth", vigieHead, vigieHead)
+	if files != nil || !errors.Is(err, errNoGitHubAppFiles) || err.Error() != "no GitHub App is configured: changed files are not read" {
+		t.Fatalf("ChangedFiles = %v, %v; want errNoGitHubAppFiles", files, err)
+	}
+}
+
+func TestTheWebhookComparesWithTheApp(t *testing.T) {
+	heads := github.NewHeads(nil)
+	if got := (&service{heads: heads}).webhook().Files; got != github.Comparer(heads) {
+		t.Fatalf("Files = %v, want the App's heads", got)
+	}
+	if got := (&service{}).webhook().Files; got != github.Comparer(noHeads{}) {
+		t.Fatalf("Files = %v without an App, want noHeads", got)
+	}
+}

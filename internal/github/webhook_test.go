@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -33,12 +32,16 @@ const (
 	puckdbPushB     = "push-b1b2c3d4e5f6-b4ee78"
 	kelosAgentPushA = "push-a1b2c3d4e5f6-8e0b7d"
 	portalDocsPushA = "push-a1b2c3d4e5f6-6549f5"
+	devboxPushA     = "push-a1b2c3d4e5f6-88ff12"
+	builderPushA    = "push-a1b2c3d4e5f6-6559fc"
 )
 
 type webhookHarness struct {
 	hook  *Webhook
 	sched *queue.Scheduler
 	logs  *bytes.Buffer
+	// api is the REST API the webhook compares commits on.
+	api *apiServer
 }
 
 func newWebhook(t *testing.T) *webhookHarness {
@@ -47,10 +50,11 @@ func newWebhook(t *testing.T) *webhookHarness {
 	clock := queuetest.NewClock(testNow)
 	sched := queue.New(queuetest.NewMemStore(clock.Now), &queuetest.Runner{}, queuetest.NewHeads(), cat, clock)
 	logs := &bytes.Buffer{}
+	api := &apiServer{answers: map[string]answer{}}
 	return &webhookHarness{
 		hook: &Webhook{SecretFile: writeFile(t, "secret", webhookSecret+"\n"), Catalog: cat, Queue: sched,
-			Log: slog.New(slog.NewJSONHandler(logs, nil))},
-		sched: sched, logs: logs,
+			Files: newHeads(t, api, staticToken), Log: slog.New(slog.NewJSONHandler(logs, nil))},
+		sched: sched, logs: logs, api: api,
 	}
 }
 
@@ -139,56 +143,23 @@ func TestWebhookQueuesAMatchingPush(t *testing.T) {
 	if !reflect.DeepEqual(b, want) {
 		t.Fatalf("row = %+v, want %+v", b, want)
 	}
+	if asked := h.api.requests(); len(asked) != 0 {
+		t.Fatalf("GitHub was asked %d requests for an image without file patterns", len(asked))
+	}
 }
 
 func TestWebhookQueuesEveryImageAPushBuilds(t *testing.T) {
 	h := newWebhook(t)
+	h.compares(hollingsworthBefore, shaA, compareAhead, "docker/kelos-agent/Dockerfile", "portal-docs/docs/new.md")
 	code, got := h.push(t, "push-hollingsworth-two-images.json")
 	wantAnswer(t, code, got, http.StatusAccepted, builds(
 		[3]string{kelosAgentPushA, "kelos-agent", "hollingsworth"},
 		[3]string{portalDocsPushA, "portal-docs", "hollingsworth"}))
 }
 
-func TestWebhookReadsTheHeadCommitOfATruncatedPush(t *testing.T) {
-	h := newWebhook(t)
-	code, got := h.push(t, "push-truncated.json")
-	wantAnswer(t, code, got, http.StatusAccepted, builds([3]string{kelosAgentPushA, "kelos-agent", "hollingsworth"}))
-}
-
-func TestWebhookWarnsOfAPushAtTheCommitLimit(t *testing.T) {
-	const warning = "files changed only in the commits it left out are not matched"
-	for _, tt := range []struct {
-		commits int
-		warns   bool
-	}{{MaxPushCommits - 1, false}, {MaxPushCommits, true}} {
-		t.Run(fmt.Sprint(tt.commits), func(t *testing.T) {
-			h := newWebhook(t)
-			var push map[string]any
-			if err := json.Unmarshal(payload(t, "push-puckdb.json"), &push); err != nil {
-				t.Fatal(err)
-			}
-			commits := make([]any, tt.commits)
-			for i := range commits {
-				commits[i] = map[string]any{"added": []string{}, "modified": []string{"README.md"}, "removed": []string{}}
-			}
-			push["commits"] = commits
-			body, err := json.Marshal(push)
-			if err != nil {
-				t.Fatal(err)
-			}
-			code, got := h.deliver(t, "push", signed(body), body)
-			wantAnswer(t, code, got, http.StatusAccepted, builds([3]string{puckdbPushA, "puckdb", "hollingsworth"}))
-			if warned := strings.Contains(h.logs.String(), warning); warned != tt.warns {
-				t.Fatalf("warned = %v, want %v; logs %s", warned, tt.warns, h.logs.String())
-			}
-		})
-	}
-}
-
 func TestWebhookQueuesNothingForAPushNoImageBuilds(t *testing.T) {
 	for _, name := range []string{
-		"push-unknown-repository.json", "push-other-branch.json", "push-tag.json",
-		"push-kelos-agent-pin.json", "push-deleted.json",
+		"push-unknown-repository.json", "push-other-branch.json", "push-tag.json", "push-deleted.json",
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newWebhook(t)
@@ -197,7 +168,21 @@ func TestWebhookQueuesNothingForAPushNoImageBuilds(t *testing.T) {
 			if active := h.active(t); len(active) != 0 {
 				t.Fatalf("queued %+v", active)
 			}
+			if asked := h.api.requests(); len(asked) != 0 {
+				t.Fatalf("GitHub was asked %d requests", len(asked))
+			}
 		})
+	}
+}
+
+func TestWebhookQueuesNothingForAPinCommit(t *testing.T) {
+	h := newWebhook(t)
+	h.compares(hollingsworthBefore, shaA, compareAhead,
+		"helm/gordon/files/routing-config.json", "helm/kelos/values-hollingsworth.yaml")
+	code, got := h.push(t, "push-kelos-agent-pin.json")
+	wantAnswer(t, code, got, http.StatusAccepted, builds())
+	if active := h.active(t); len(active) != 0 {
+		t.Fatalf("queued %+v", active)
 	}
 }
 
