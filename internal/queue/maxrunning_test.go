@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -90,4 +91,50 @@ func TestTickStartsNothingWhileMoreThanMaxRunningRun(t *testing.T) {
 		}
 		wantState(t, h.get(t, "w"), store.StateQueued, "")
 	})
+}
+
+// endsMidTick is a Store whose first ListActive, the one Tick reads the
+// check runs by, ends the running build id once it has listed: a build
+// ending between the tick's check read and its claim.
+type endsMidTick struct {
+	queue.Store
+	id    string
+	now   time.Time
+	lists int
+}
+
+func (s *endsMidTick) ListActive(ctx context.Context) ([]store.Build, error) {
+	active, err := s.Store.ListActive(ctx)
+	s.lists++
+	if err != nil || s.lists != 1 {
+		return active, err
+	}
+	b, err := s.FindRequest(ctx, s.id)
+	if err != nil {
+		return nil, err
+	}
+	b.State, b.FinishedAt = store.StateSucceeded, &s.now
+	return active, s.Update(ctx, b)
+}
+
+// A slot freed after a tick found none is not claimed by that tick, whose
+// check runs were not read: the gated row stays as it was instead of
+// waiting with ReasonChecksUnread, and the next tick starts it.
+func TestTickSlotFreedAfterTheCheckReadWaitsForTheNextTick(t *testing.T) {
+	eachStore(t, func(t *testing.T, h *harness) {
+		h.submit(t, manual("m1", "tool", "lab"))
+		h.tick(t)
+		h.submit(t, push("p1", "main", shaA))
+		h.passChecks(shaA)
+		racing := &endsMidTick{Store: h.store, id: "m1", now: h.clock.Now()}
+		h.s = queue.New(racing, h.runner, h.heads, mustCatalog(t), h.clock, queue.WithMaxRunning(1))
+		h.tick(t)
+		wantState(t, h.get(t, "m1"), store.StateSucceeded, "")
+		wantState(t, h.get(t, "p1"), store.StateQueued, "")
+		if h.heads.Calls != 0 {
+			t.Fatalf("checks read %d times by the tick that found no slot", h.heads.Calls)
+		}
+		h.tick(t)
+		wantState(t, h.get(t, "p1"), store.StateRunning, "")
+	}, queue.WithMaxRunning(1))
 }
