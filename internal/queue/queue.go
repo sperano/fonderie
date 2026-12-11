@@ -2,7 +2,9 @@
 // environment) over the store, at most one running build per key,
 // branch-head requests coalesced into one pending row per key and branch,
 // gated by the catalogue's required checks and, behind another build of
-// their key, by a quiet window. It talks to
+// their key, by a quiet window. Across every key, at most a configured
+// number of builds run at once (WithMaxRunning), so a merge touching many
+// images does not flood the builders. It talks to
 // neither Kubernetes nor GitHub: starting a build goes through a Runner,
 // check runs through Heads. The store is the truth; the scheduler keeps no
 // state of its own between calls. One mutex serializes its store reads and
@@ -163,14 +165,17 @@ type Scheduler struct {
 	// cleanupTimeout is startCleanupTimeout; tests shorten it.
 	cleanupTimeout time.Duration
 	backoff        Backoff
-	changes        changes
+	// maxRunning caps the builds running at once, across every key.
+	maxRunning int
+	changes    changes
 }
 
 // New returns a scheduler over st. Its writes to st signal the
 // subscribers (Subscribe).
 func New(st Store, runner Runner, heads Heads, cat Catalog, clock Clock, opts ...Option) *Scheduler {
 	s := &Scheduler{runner: runner, heads: heads, catalog: cat, clock: clock,
-		cleanupTimeout: startCleanupTimeout, backoff: DefaultBackoff}
+		cleanupTimeout: startCleanupTimeout, backoff: DefaultBackoff,
+		maxRunning: DefaultMaxRunning}
 	for _, opt := range opts {
 		opt(s)
 	}

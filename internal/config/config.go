@@ -39,6 +39,7 @@ const (
 	EnvSillageURL              = "FONDERIE_SILLAGE_URL"
 	EnvRetryBaseDelay          = "FONDERIE_RETRY_BASE_DELAY"
 	EnvRetryMaxDelay           = "FONDERIE_RETRY_MAX_DELAY"
+	EnvMaxRunningBuilds        = "FONDERIE_MAX_RUNNING_BUILDS"
 )
 
 // The defaults of the optional variables.
@@ -50,6 +51,7 @@ const (
 	DefaultTickInterval         = 10 * time.Second
 	DefaultRetryBaseDelay       = queue.DefaultRetryBaseDelay
 	DefaultRetryMaxDelay        = queue.DefaultRetryMaxDelay
+	DefaultMaxRunningBuilds     = queue.DefaultMaxRunning
 )
 
 // maxPort is the highest TCP port.
@@ -93,6 +95,9 @@ type Config struct {
 	// RetryBaseDelay.
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
+	// MaxRunningBuilds is how many builds run at once, across every
+	// image and environment; positive.
+	MaxRunningBuilds int
 }
 
 // BuilderProbesEnabled reports whether the BuildKit servers are configured.
@@ -134,6 +139,7 @@ func Load(getenv func(string) string) (Config, error) {
 	note(c.loadBuildKit(getenv))
 	note(c.loadLinks(getenv))
 	note(c.loadRetry(getenv))
+	c.MaxRunningBuilds = positiveInt(getenv, EnvMaxRunningBuilds, DefaultMaxRunningBuilds, note)
 	return c, errors.Join(errs...)
 }
 
@@ -194,6 +200,20 @@ func interval(getenv func(string) string, name string, def time.Duration, note f
 		return def
 	}
 	return d
+}
+
+// positiveInt reads a positive decimal integer, def when unset.
+func positiveInt(getenv func(string) string, name string, def int, note func(error)) int {
+	v := getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		note(fmt.Errorf("%s: %q is not a positive integer", name, v))
+		return def
+	}
+	return n
 }
 
 // loadRetry reads the retry delays: each a positive duration, the maximum

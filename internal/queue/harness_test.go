@@ -32,7 +32,7 @@ const (
 
 // testCatalog: "app" pushes main and dev with two required checks and
 // short timings, "plain" pushes main with the defaults and no checks,
-// "tool" is built on request only.
+// "tool" and "extra" are built on request only.
 const testCatalog = `{
   "app": {"repository": "sperano/app", "environment": "prod", "branches": ["main", "dev"],
     "platforms": ["linux/amd64"],
@@ -41,6 +41,8 @@ const testCatalog = `{
   "plain": {"repository": "sperano/plain", "environment": "prod", "branches": ["main"],
     "platforms": ["linux/amd64"], "onPush": {"branches": ["main"]}},
   "tool": {"repository": "sperano/tool", "environment": "lab", "branches": ["main"],
+    "platforms": ["linux/arm64"]},
+  "extra": {"repository": "sperano/extra", "environment": "lab", "branches": ["main"],
     "platforms": ["linux/arm64"]}
 }`
 

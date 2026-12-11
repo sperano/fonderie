@@ -51,3 +51,15 @@ type Option func(*Scheduler)
 func WithBackoff(b Backoff) Option {
 	return func(s *Scheduler) { s.backoff = b }
 }
+
+// DefaultMaxRunning is how many builds run at once, across every key, in a
+// Scheduler made without WithMaxRunning.
+const DefaultMaxRunning = 3
+
+// WithMaxRunning sets how many builds may run at once across every key
+// (DefaultMaxRunning without it): n positive (config.Load checks it). A
+// lower n does not stop builds already running; it starts no new one
+// until fewer than n run.
+func WithMaxRunning(n int) Option {
+	return func(s *Scheduler) { s.maxRunning = n }
+}
