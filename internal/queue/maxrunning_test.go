@@ -93,9 +93,9 @@ func TestTickStartsNothingWhileMoreThanMaxRunningRun(t *testing.T) {
 	})
 }
 
-// endsMidTick is a Store whose first ListActive, the one Tick reads the
-// check runs by, ends the running build id once it has listed: a build
-// ending between the tick's check read and its claim.
+// endsMidTick is a Store whose first ListActive, the one commitsToCheck
+// finds no free slot by, ends the running build id once it has listed: a
+// build ending after the tick found no slot, before any check read.
 type endsMidTick struct {
 	queue.Store
 	id    string
@@ -120,7 +120,7 @@ func (s *endsMidTick) ListActive(ctx context.Context) ([]store.Build, error) {
 // A slot freed after a tick found none is not claimed by that tick, whose
 // check runs were not read: the gated row stays as it was instead of
 // waiting with ReasonChecksUnread, and the next tick starts it.
-func TestTickSlotFreedAfterTheCheckReadWaitsForTheNextTick(t *testing.T) {
+func TestTickSlotFreedAfterANoSlotTickWaitsForTheNextTick(t *testing.T) {
 	eachStore(t, func(t *testing.T, h *harness) {
 		h.submit(t, manual("m1", "tool", "lab"))
 		h.tick(t)
