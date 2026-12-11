@@ -89,6 +89,16 @@ the dispatch key, API token and webhook secret files are read per request
 | `FONDERIE_SILLAGE_URL` | unset | Sillage's base URL (`https://sillage.spe.quebec`): each build's `links.sillage` (below); unset, none |
 | `FONDERIE_RETRY_BASE_DELAY` | `1m` | how long a failed branch-head build waits before its second attempt; each later attempt waits twice the one before (a Go duration, positive) |
 | `FONDERIE_RETRY_MAX_DELAY` | `30m` | the longest wait before a retry, a registry's requested delay included (a Go duration, positive, not below `FONDERIE_RETRY_BASE_DELAY`) |
+| `FONDERIE_MAX_RUNNING_BUILDS` | `3` | how many builds run at once across every image and environment (a positive integer); the others stay queued (below) |
+
+**Running builds.** At most `FONDERIE_MAX_RUNNING_BUILDS` builds run at
+once, besides the one-per-image-and-environment rule, so a merge that
+touches many images does not start them all together. When a slot frees,
+the next tick starts the first ready build of the image and environment
+whose oldest pending build is the oldest; a build waiting on its required
+checks does not take a slot. While every slot is taken, a tick reads no
+check runs and the pending builds stay as they are. Lowering the variable
+stops no running build: no new one starts until fewer than it run.
 
 **Retries.** A failed `branch-head` build is queued again for the same
 SHA at `attempt + 1`, up to its image's `onPush.maxAttempts`; its last

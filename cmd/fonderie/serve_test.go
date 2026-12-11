@@ -265,6 +265,41 @@ func TestServeRecoversThenStartsBuilds(t *testing.T) {
 	}
 }
 
+// TestServeAppliesTheMaxRunningBuilds runs serve with a limit of one and
+// two queued builds of different images: the tick that starts one leaves
+// the other queued, which the default limit would have claimed with it.
+func TestServeAppliesTheMaxRunningBuilds(t *testing.T) {
+	s, dbURL := storetest.Open(t)
+	ctx := context.Background()
+	for _, img := range []string{"gordon", "vigie"} {
+		b := store.Build{ID: img + "1", Image: img, Environment: "hollingsworth", Kind: store.KindManual,
+			Ref: "main", State: store.StateQueued, RequestedBy: "test", Source: store.SourceAPI}
+		if err := s.Insert(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newCluster()
+	close(c.release)
+	e := serveEnv(dbURL)
+	e[config.EnvMaxRunningBuilds] = "1"
+	startServe(t, e, deps{kube: func() (dynamic.Interface, error) { return c.fake, nil }})
+	var started string
+	select {
+	case started = <-c.created:
+	case <-time.After(waitTimeout):
+		t.Fatal("no Task created")
+	}
+	// Tick claims every row it starts before creating the first Task.
+	other := map[string]string{"img-gordon-gordon1": "vigie1", "img-vigie-vigie1": "gordon1"}
+	for prefix, id := range other {
+		if strings.HasPrefix(started, prefix) {
+			assertBuild(t, s, id, store.StateQueued, "", "")
+			return
+		}
+	}
+	t.Fatalf("created %s, want a Task of gordon1 or vigie1", started)
+}
+
 // TestServeProbesTheBuilders runs serve with a builder on a closed port:
 // the stream's snapshots then GET /api/v1/builders show it unreachable,
 // probed by the real client.

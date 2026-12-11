@@ -32,7 +32,7 @@ const (
 
 // testCatalog: "app" pushes main and dev with two required checks and
 // short timings, "plain" pushes main with the defaults and no checks,
-// "tool" is built on request only.
+// "tool" and "extra" are built on request only.
 const testCatalog = `{
   "app": {"repository": "sperano/app", "environment": "prod", "branches": ["main", "dev"],
     "platforms": ["linux/amd64"],
@@ -41,6 +41,8 @@ const testCatalog = `{
   "plain": {"repository": "sperano/plain", "environment": "prod", "branches": ["main"],
     "platforms": ["linux/amd64"], "onPush": {"branches": ["main"]}},
   "tool": {"repository": "sperano/tool", "environment": "lab", "branches": ["main"],
+    "platforms": ["linux/arm64"]},
+  "extra": {"repository": "sperano/extra", "environment": "lab", "branches": ["main"],
     "platforms": ["linux/arm64"]}
 }`
 
@@ -69,13 +71,19 @@ func eachStore(t *testing.T, fn func(t *testing.T, h *harness), opts ...queue.Op
 
 func newHarness(t *testing.T, st queue.Store, clock *queuetest.Clock, opts ...queue.Option) *harness {
 	t.Helper()
+	h := &harness{store: st, clock: clock, runner: &queuetest.Runner{}, heads: queuetest.NewHeads()}
+	h.s = queue.New(st, h.runner, h.heads, mustCatalog(t), clock, opts...)
+	return h
+}
+
+// mustCatalog loads testCatalog.
+func mustCatalog(t *testing.T) *catalog.Catalog {
+	t.Helper()
 	cat, err := catalog.Load([]byte(testCatalog))
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{store: st, clock: clock, runner: &queuetest.Runner{}, heads: queuetest.NewHeads()}
-	h.s = queue.New(st, h.runner, h.heads, cat, clock, opts...)
-	return h
+	return cat
 }
 
 func manual(id, image, env string) queue.Request {

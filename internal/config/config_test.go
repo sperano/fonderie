@@ -76,6 +76,7 @@ func TestLoadDefaults(t *testing.T) {
 		TickInterval:         10 * time.Second,
 		RetryBaseDelay:       time.Minute,
 		RetryMaxDelay:        30 * time.Minute,
+		MaxRunningBuilds:     3,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("Load = %+v, want %+v", c, want)
@@ -107,6 +108,7 @@ func TestLoadEveryVariable(t *testing.T) {
 		EnvTickInterval:            "2s",
 		EnvRetryBaseDelay:          "20s",
 		EnvRetryMaxDelay:           "20s",
+		EnvMaxRunningBuilds:        "5",
 	}
 	c, err := Load(e.get)
 	if err != nil {
@@ -131,6 +133,7 @@ func TestLoadEveryVariable(t *testing.T) {
 		TickInterval:            2 * time.Second,
 		RetryBaseDelay:          20 * time.Second,
 		RetryMaxDelay:           20 * time.Second,
+		MaxRunningBuilds:        5,
 	}
 	if !reflect.DeepEqual(c, want) {
 		t.Fatalf("Load =\n%+v\nwant\n%+v", c, want)
@@ -187,6 +190,9 @@ func TestLoadRefusesInvalidValues(t *testing.T) {
 		{"retry base zero", env{EnvRetryBaseDelay: "0s"}, `FONDERIE_RETRY_BASE_DELAY: "0s" is not a positive duration (such as 15m)`},
 		{"retry max not a duration", env{EnvRetryMaxDelay: "later"}, `FONDERIE_RETRY_MAX_DELAY: "later" is not a positive duration (such as 15m)`},
 		{"retry max below base", env{EnvRetryBaseDelay: "2m", EnvRetryMaxDelay: "1m"}, `FONDERIE_RETRY_MAX_DELAY (1m0s) is below FONDERIE_RETRY_BASE_DELAY (2m0s)`},
+		{"max running zero", env{EnvMaxRunningBuilds: "0"}, `FONDERIE_MAX_RUNNING_BUILDS: "0" is not a positive integer`},
+		{"max running negative", env{EnvMaxRunningBuilds: "-2"}, `FONDERIE_MAX_RUNNING_BUILDS: "-2" is not a positive integer`},
+		{"max running not a number", env{EnvMaxRunningBuilds: "many"}, `FONDERIE_MAX_RUNNING_BUILDS: "many" is not a positive integer`},
 		{"retry max below the default base", env{EnvRetryMaxDelay: "30s"}, `FONDERIE_RETRY_MAX_DELAY (30s) is below FONDERIE_RETRY_BASE_DELAY (1m0s)`},
 	}
 	for _, tc := range cases {

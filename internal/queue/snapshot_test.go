@@ -49,6 +49,7 @@ func TestSnapshotShowsEveryKey(t *testing.T) {
 		}
 		want := []view{
 			{key: "app/prod", pending: []string{}, finished: []string{}},
+			{key: "extra/lab", pending: []string{}, finished: []string{}},
 			{key: "gone/prod", pending: []string{"old"}, finished: []string{}},
 			{key: "plain/prod", pending: []string{}, finished: []string{}},
 			{key: "tool/lab", running: "run", pending: []string{"q1", "q2"},
@@ -57,7 +58,7 @@ func TestSnapshotShowsEveryKey(t *testing.T) {
 		if !reflect.DeepEqual(views, want) {
 			t.Fatalf("snapshot =\n%+v\nwant\n%+v", views, want)
 		}
-		last := got[3].Finished[0]
+		last := got[len(got)-1].Finished[0]
 		wantState(t, last, store.StateSucceeded, "")
 		wantTime(t, "finished_at", last.FinishedAt, t0.Add(12*time.Second))
 		if last.TaskName == "" || last.StartedAt == nil || last.RequestedBy != "eric" {

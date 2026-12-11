@@ -99,7 +99,8 @@ func serve(ctx context.Context, getenv func(string) string, log *slog.Logger, d 
 	}
 	svc := &service{cfg: cfg, log: log, cat: cat, tasks: kelos.New(dyn, cfg.KelosNamespace, tmpl),
 		heads: heads, clock: systemClock{}}
-	svc.sched = queue.New(s, svc.tasks, queueHeads(heads), cat, svc.clock, queue.WithBackoff(cfg.Backoff()))
+	svc.sched = queue.New(s, svc.tasks, queueHeads(heads), cat, svc.clock, queue.WithBackoff(cfg.Backoff()),
+		queue.WithMaxRunning(cfg.MaxRunningBuilds))
 	svc.obs = svc.tasks.NewObserver(svc.sched, svc.clock, log)
 	if cfg.BuilderProbesEnabled() {
 		svc.probes = builders.NewMonitor(cfg.BuildKitServers, builders.NewClientProber(cfg.BuildKitCertDir, log), svc.clock, log)

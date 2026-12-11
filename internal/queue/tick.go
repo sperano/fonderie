@@ -9,7 +9,12 @@ import (
 )
 
 // Tick starts what can start at now: for every key with no running build,
-// the first of its due rows, in created_at order, that is ready. A due
+// the first of its due rows, in created_at order, that is ready, while
+// fewer than the scheduler's maxRunning builds run in all (WithMaxRunning);
+// the keys are visited by their oldest pending row, so the longest waiting
+// key takes a free slot first. With no slot free, Tick reads no check runs
+// and claims nothing, even when a build ends before its claim: the next
+// tick, which reads the checks, fills that slot. A due
 // branch-head row whose required checks have not all passed is marked
 // waiting with the reason and skipped, so it does not hold back the rows
 // behind it; it is checked again on the next tick. A Start error leaves the
@@ -22,8 +27,8 @@ import (
 // between waits with ReasonChecksUnread), and it starts the claimed rows'
 // Tasks after releasing it (see start).
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
-	commits, err := s.commitsToCheck(ctx, now)
-	if err != nil {
+	commits, free, err := s.commitsToCheck(ctx, now)
+	if err != nil || !free {
 		return err
 	}
 	reads := s.readChecks(ctx, commits)
@@ -38,15 +43,17 @@ func (s *Scheduler) Tick(ctx context.Context, now time.Time) error {
 
 // commitsToCheck lists the commits whose check runs the due branch-head
 // rows of the idle keys wait on, up to each key's first row that is ready
-// without checks.
-func (s *Scheduler) commitsToCheck(ctx context.Context, now time.Time) ([]commit, error) {
+// without checks. free is false, and commits nil, when no slot is free.
+func (s *Scheduler) commitsToCheck(ctx context.Context, now time.Time) (commits []commit, free bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	active, err := s.store.ListActive(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var commits []commit
+	if s.freeSlots(active) == 0 {
+		return nil, false, nil
+	}
 	for _, pending := range idleQueues(active) {
 		for _, b := range pending {
 			if !due(b, now) {
@@ -62,11 +69,11 @@ func (s *Scheduler) commitsToCheck(ctx context.Context, now time.Time) ([]commit
 			}
 		}
 	}
-	return commits, nil
+	return commits, true, nil
 }
 
-// claimDue marks running, for every idle key, the first due row that is
-// ready, and returns the claimed rows.
+// claimDue marks running, for every idle key while a slot is free, the
+// first due row that is ready, and returns the claimed rows.
 func (s *Scheduler) claimDue(ctx context.Context, now time.Time, reads map[commit]checkRead) ([]store.Build, []error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,7 +83,11 @@ func (s *Scheduler) claimDue(ctx context.Context, now time.Time, reads map[commi
 	}
 	var claimed []store.Build
 	var errs []error
+	free := s.freeSlots(active)
 	for _, pending := range idleQueues(active) {
+		if len(claimed) == free {
+			break
+		}
 		b, ok, err := s.claimKey(ctx, pending, now, reads)
 		switch {
 		case err != nil:
@@ -86,6 +97,18 @@ func (s *Scheduler) claimDue(ctx context.Context, now time.Time, reads map[commi
 		}
 	}
 	return claimed, errs
+}
+
+// freeSlots is how many more builds may run besides the running ones in
+// active: none when maxRunning or more already run.
+func (s *Scheduler) freeSlots(active []store.Build) int {
+	running := 0
+	for _, b := range active {
+		if b.State == store.StateRunning {
+			running++
+		}
+	}
+	return max(s.maxRunning-running, 0)
 }
 
 // idleQueues groups the pending rows of the keys with no running build,
