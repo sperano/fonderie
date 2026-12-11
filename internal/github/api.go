@@ -22,7 +22,7 @@ const (
 	apiVersion = "2022-11-28"
 	userAgent  = "fonderie"
 	// maxResponse bounds a REST answer read; a 100-run check-runs page is
-	// well under it.
+	// well under it. A comparison whose patches pass it fails to decode.
 	maxResponse = 8 << 20
 	// maxErrorBody bounds the error body read for its message.
 	maxErrorBody = 16 << 10

@@ -12,15 +12,17 @@ import (
 // branchRefPrefix starts the ref of a branch push.
 const branchRefPrefix = "refs/heads/"
 
-// pushEvent is the part of a GitHub push payload the webhook reads.
+// pushEvent is the part of a GitHub push payload the webhook reads. Its
+// commits' files are not read: a merge lists the files it brought in from
+// the other branch, not the push's net change (see Webhook.selectImages).
 type pushEvent struct {
-	Ref        string       `json:"ref"`
-	After      string       `json:"after"`
-	Deleted    bool         `json:"deleted"`
-	Repository repository   `json:"repository"`
-	Pusher     pusher       `json:"pusher"`
-	Commits    []pushCommit `json:"commits"`
-	HeadCommit *pushCommit  `json:"head_commit"`
+	Ref        string     `json:"ref"`
+	Before     string     `json:"before"`
+	After      string     `json:"after"`
+	Created    bool       `json:"created"`
+	Deleted    bool       `json:"deleted"`
+	Repository repository `json:"repository"`
+	Pusher     pusher     `json:"pusher"`
 }
 
 type repository struct {
@@ -31,52 +33,44 @@ type pusher struct {
 	Name string `json:"name"`
 }
 
-type pushCommit struct {
-	Added    []string `json:"added"`
-	Modified []string `json:"modified"`
-	Removed  []string `json:"removed"`
-}
-
 // branch is the pushed branch; false for a tag or another ref.
 func (p pushEvent) branch() (string, bool) {
 	b, ok := strings.CutPrefix(p.Ref, branchRefPrefix)
 	return b, ok && b != ""
 }
 
-// changedFiles lists the files the push added, modified or removed, once
-// each, sorted: every commit's and head_commit's (GitHub truncates
-// commits, head_commit is always the pushed head).
-func (p pushEvent) changedFiles() []string {
-	var files []string
-	commits := p.Commits
-	if p.HeadCommit != nil {
-		commits = append(slices.Clip(commits), *p.HeadCommit)
-	}
-	for _, c := range commits {
-		files = append(files, c.Added...)
-		files = append(files, c.Modified...)
-		files = append(files, c.Removed...)
-	}
-	slices.Sort(files)
-	return slices.Compact(files)
-}
-
-// matchingImages lists, in the catalogue's order, the images p builds: its
-// repository, a branch of their onPush.branches, and changed files their
-// onPush.filePatterns admit.
-func matchingImages(images []catalog.Image, p pushEvent) []catalog.Image {
+// pushImages lists, in the catalogue's order, the images a push to p's
+// branch may build: its repository and a branch of their onPush.branches,
+// whatever their onPush.filePatterns.
+func pushImages(images []catalog.Image, p pushEvent) []catalog.Image {
 	branch, ok := p.branch()
 	if !ok {
 		return nil
 	}
-	files := p.changedFiles()
 	var out []catalog.Image
 	for _, img := range images {
-		if img.OnPush == nil || img.Repository != p.Repository.FullName ||
-			!slices.Contains(img.OnPush.Branches, branch) {
-			continue
+		if img.OnPush != nil && img.Repository == p.Repository.FullName &&
+			slices.Contains(img.OnPush.Branches, branch) {
+			out = append(out, img)
 		}
-		if MatchesFilePaths(files, img.OnPush.FilePatterns.Include, img.OnPush.FilePatterns.Exclude) {
+	}
+	return out
+}
+
+// hasFilePatterns reports whether img's push builds depend on the changed
+// files. img must have onPush.
+func hasFilePatterns(img catalog.Image) bool {
+	fp := img.OnPush.FilePatterns
+	return len(fp.Include) > 0 || len(fp.Exclude) > 0
+}
+
+// admitted keeps, in order, the images whose onPush.filePatterns admit
+// files. images must have onPush.
+func admitted(images []catalog.Image, files []string) []catalog.Image {
+	var out []catalog.Image
+	for _, img := range images {
+		fp := img.OnPush.FilePatterns
+		if MatchesFilePaths(files, fp.Include, fp.Exclude) {
 			out = append(out, img)
 		}
 	}

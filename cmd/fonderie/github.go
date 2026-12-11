@@ -16,10 +16,18 @@ import (
 // configured: a build gated on required checks waits with it.
 var errNoGitHubApp = errors.New("no GitHub App is configured: check runs are not read")
 
+// errNoGitHubAppFiles answers every push's changed files when no GitHub
+// App is configured: the webhook queues every image of the push's branch.
+var errNoGitHubAppFiles = errors.New("no GitHub App is configured: changed files are not read")
+
 type noHeads struct{}
 
 func (noHeads) Checks(context.Context, string, string) ([]queue.CheckRun, error) {
 	return nil, errNoGitHubApp
+}
+
+func (noHeads) ChangedFiles(context.Context, string, string, string) ([]string, error) {
+	return nil, errNoGitHubAppFiles
 }
 
 // gitHubHeads is the GitHub reader of the App cfg configures, its tokens
@@ -64,7 +72,13 @@ func (svc *service) reconcileLoop(ctx context.Context) {
 	r.Run(ctx, ticker.C)
 }
 
-// webhook is the push webhook over the scheduler.
+// webhook is the push webhook over the scheduler, comparing commits with
+// the App (without one, every comparison fails).
 func (svc *service) webhook() *github.Webhook {
-	return &github.Webhook{SecretFile: svc.cfg.WebhookSecretFile, Catalog: svc.cat, Queue: svc.sched, Log: svc.log}
+	var files github.Comparer = noHeads{}
+	if svc.heads != nil {
+		files = svc.heads
+	}
+	return &github.Webhook{SecretFile: svc.cfg.WebhookSecretFile, Catalog: svc.cat, Queue: svc.sched,
+		Files: files, Log: svc.log}
 }

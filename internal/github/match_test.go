@@ -110,9 +110,7 @@ func TestPinCommitsNeverTriggerTheirOwnPushBuild(t *testing.T) {
 		for _, p := range raw[img.Name].Pins {
 			files = append(files, p.File)
 		}
-		push := pushEvent{Ref: "refs/heads/main", Repository: repository{img.Repository},
-			Commits: []pushCommit{{Modified: files}}}
-		for _, matched := range matchingImages([]catalog.Image{img}, push) {
+		for _, matched := range admitted([]catalog.Image{img}, files) {
 			t.Errorf("a commit of %s's pins %q builds %s", img.Name, files, matched.Name)
 		}
 		checked++
@@ -124,23 +122,59 @@ func TestPinCommitsNeverTriggerTheirOwnPushBuild(t *testing.T) {
 	}
 }
 
-func TestChangedFiles(t *testing.T) {
-	p := pushEvent{
-		Commits: []pushCommit{
-			{Added: []string{"b"}, Modified: []string{"a"}},
-			{Removed: []string{"c"}, Modified: []string{"a"}},
-		},
-		HeadCommit: &pushCommit{Modified: []string{"d", "c"}},
+func TestPushImagesAreTheRepositoryAndBranchImages(t *testing.T) {
+	cat := loadCatalog(t)
+	tests := []struct {
+		name, ref, repository string
+		want                  []string
+	}{
+		{"every image of the branch, patterns or not", "refs/heads/main", "sperano/hollingsworth",
+			[]string{"devbox", "kelos-agent", "kelos-image-builder", "portal-docs"}},
+		{"another repository", "refs/heads/main", "sperano/gordon", []string{"gordon"}},
+		{"a branch no image builds", "refs/heads/feature", "sperano/hollingsworth", nil},
+		{"a tag", "refs/tags/main", "sperano/hollingsworth", nil},
+		{"an empty branch", "refs/heads/", "sperano/hollingsworth", nil},
 	}
-	got := p.changedFiles()
-	if want := []string{"a", "b", "c", "d"}; !slices.Equal(got, want) {
-		t.Fatalf("changedFiles = %q, want %q", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, img := range pushImages(cat.Images(), pushEvent{Ref: tt.ref, Repository: repository{tt.repository}}) {
+				got = append(got, img.Name)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("pushImages = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
-func TestChangedFilesOfATruncatedPushAreTheHeadCommits(t *testing.T) {
-	p := pushEvent{HeadCommit: &pushCommit{Added: []string{"docker/kelos-agent/Dockerfile"}}}
-	if got := p.changedFiles(); !slices.Equal(got, []string{"docker/kelos-agent/Dockerfile"}) {
-		t.Fatalf("changedFiles = %q, want head_commit's", got)
+func TestAdmittedKeepsTheImagesWhosePatternsMatch(t *testing.T) {
+	images := pushImages(loadCatalog(t).Images(),
+		pushEvent{Ref: "refs/heads/main", Repository: repository{"sperano/hollingsworth"}})
+	var got []string
+	for _, img := range admitted(images, []string{"portal-docs/docs/x.md", "docker/devbox/Dockerfile"}) {
+		got = append(got, img.Name)
+	}
+	if want := []string{"devbox", "portal-docs"}; !slices.Equal(got, want) {
+		t.Fatalf("admitted = %q, want %q", got, want)
+	}
+}
+
+func TestHasFilePatterns(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		fp   catalog.FilePatterns
+		want bool
+	}{
+		{"none", catalog.FilePatterns{}, false},
+		{"include", catalog.FilePatterns{Include: []string{"a/**"}}, true},
+		{"exclude", catalog.FilePatterns{Exclude: []string{"docs/**"}}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			img := catalog.Image{OnPush: &catalog.OnPush{FilePatterns: tt.fp}}
+			if got := hasFilePatterns(img); got != tt.want {
+				t.Fatalf("hasFilePatterns(%+v) = %v, want %v", tt.fp, got, tt.want)
+			}
+		})
 	}
 }
