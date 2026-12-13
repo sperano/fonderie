@@ -105,6 +105,40 @@ func TestParseResultReadsTheFailureClassification(t *testing.T) {
 	}
 }
 
+func TestParseResultReadsTheGitHubRateLimitReset(t *testing.T) {
+	at := func(s string) *time.Time { v, _ := time.Parse(time.RFC3339, s); v = v.UTC(); return &v }
+	const failed = `{"status":"failed","step":"promote","error":"403 API rate limit exceeded",` +
+		`"failureClass":"github-rate-limited","retryAfterSeconds":1000`
+	cases := map[string]struct {
+		raw   string
+		reset *time.Time
+	}{
+		"UTC reset":        {failed + `,"rateLimitResetAt":"2026-12-11T08:33:20Z"}`, at("2026-12-11T08:33:20Z")},
+		"offset in UTC":    {failed + `,"rateLimitResetAt":"2026-12-11T03:33:20-05:00"}`, at("2026-12-11T08:33:20Z")},
+		"no reset":         {failed + `}`, nil},
+		"reset null":       {failed + `,"rateLimitResetAt":null}`, nil},
+		"reset a number":   {failed + `,"rateLimitResetAt":1796977000}`, nil},
+		"reset not a time": {failed + `,"rateLimitResetAt":"soon"}`, nil},
+		"not read on a success": {`{"status":"succeeded","failureClass":"github-rate-limited",` +
+			`"rateLimitResetAt":"2026-12-11T08:33:20Z"}`, nil},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := ParseResult(endedTask("t", PhaseFailed, c.raw))
+			r := got.RateLimitResetAt
+			if (r == nil) != (c.reset == nil) || (r != nil && (!r.Equal(*c.reset) || r.Location() != time.UTC)) {
+				t.Fatalf("RateLimitResetAt = %v, want %v in UTC", r, c.reset)
+			}
+		})
+	}
+	got := ParseResult(endedTask("t", PhaseFailed, failed+`,"rateLimitResetAt":"2026-12-11T08:33:20Z"}`))
+	if got.FailureClass != queue.FailureGitHubRateLimited || !sameDuration(got.RetryAfter, ptrDuration(1000*time.Second)) {
+		t.Fatalf("ParseResult = class %q after %v, want %q 1000s", got.FailureClass, got.RetryAfter, queue.FailureGitHubRateLimited)
+	}
+}
+
+func ptrDuration(d time.Duration) *time.Duration { return &d }
+
 func sameDuration(a, b *time.Duration) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

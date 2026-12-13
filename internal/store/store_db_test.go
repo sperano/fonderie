@@ -77,7 +77,7 @@ func TestInsertAndGetEveryField(t *testing.T) {
 		StartedAt: at(2), FinishedAt: at(3), TaskName: "img-puckdb-req-42", Attempt: 2,
 		Result: json.RawMessage(`{"status": "failed"}`), Reason: "build step failed",
 		FirstSeenAt: at(0), MergedIDs: []string{"req-43", "req-44"}, CancelledBy: "eric",
-		TaskUID: "0b9a6c1e-3f4d-4a8e-9c2b-7d5e1f6a8b90",
+		TaskUID: "0b9a6c1e-3f4d-4a8e-9c2b-7d5e1f6a8b90", RateLimitedAttempts: 1,
 	}
 	if err := s.Insert(ctx, want); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,8 @@ func TestInsertDefaults(t *testing.T) {
 	if got.Attempt != 1 || got.CreatedAt.IsZero() || got.Branch != "" || got.SHA != "" ||
 		got.NotBefore != nil || got.StartedAt != nil || got.FinishedAt != nil ||
 		got.TaskName != "" || got.Result != nil || got.Reason != "" ||
-		got.FirstSeenAt != nil || got.MergedIDs != nil || got.CancelledBy != "" || got.TaskUID != "" {
+		got.FirstSeenAt != nil || got.MergedIDs != nil || got.CancelledBy != "" || got.TaskUID != "" ||
+		got.RateLimitedAttempts != 0 {
 		t.Fatalf("Get = %+v, want attempt 1, created_at set, the rest empty", got)
 	}
 }

@@ -178,7 +178,7 @@ func mergeHead(b store.Build, r Request, onPush *catalog.OnPush, now time.Time, 
 		firstSeen = *b.FirstSeenAt
 	}
 	b.Ref, b.SHA = r.SHA, r.SHA
-	b.State, b.Reason, b.Attempt = store.StateQueued, "", 1
+	b.State, b.Reason, b.Attempt, b.RateLimitedAttempts = store.StateQueued, "", 1, 0
 	b.NotBefore = ptr(notBefore(now, firstSeen, onPush, first))
 	return b
 }

@@ -63,12 +63,21 @@ type runnerResult struct {
 
 // runnerFailure is the runner's machine-readable failure classification
 // (helm/kelos README, image_build.py finish): failureClass names a
-// transient cause, retryAfterSeconds the registry's requested delay in
-// whole seconds. Each is read on its own and dropped when malformed, so a
-// bad one never costs the rest of the result.
+// transient cause, retryAfterSeconds the delay before a retry may work in
+// whole seconds, rateLimitResetAt when a GitHub rate limit resets (RFC
+// 3339). Each is read on its own and dropped when malformed, so a bad one
+// never costs the rest of the result.
 type runnerFailure struct {
 	FailureClass      json.RawMessage `json:"failureClass"`
 	RetryAfterSeconds json.RawMessage `json:"retryAfterSeconds"`
+	RateLimitResetAt  json.RawMessage `json:"rateLimitResetAt"`
+}
+
+// failure is what parseFailure reads of a failed result.
+type failure struct {
+	class      string
+	retryAfter *time.Duration
+	resetAt    *time.Time
 }
 
 // maxRetryAfterSeconds is the largest retryAfterSeconds a time.Duration
@@ -104,7 +113,8 @@ func ParseResult(task *unstructured.Unstructured) queue.Result {
 		out.Status, out.Reason = queue.StatusFailed, fmt.Sprintf("unknown result status %q", r.Status)
 	case status == queue.StatusFailed:
 		out.Status, out.Reason = status, failureReason(r)
-		out.FailureClass, out.RetryAfter = parseFailure(raw)
+		f := parseFailure(raw)
+		out.FailureClass, out.RetryAfter, out.RateLimitResetAt = f.class, f.retryAfter, f.resetAt
 	default:
 		out.Status, out.Reason = status, truncate(r.Reason)
 	}
@@ -112,18 +122,32 @@ func ParseResult(task *unstructured.Unstructured) queue.Result {
 }
 
 // parseFailure reads a failed result's failureClass (empty unless a JSON
-// string) and retryAfterSeconds (nil unless a JSON integer from 0 to
-// maxRetryAfterSeconds, written without a fraction or an exponent).
-func parseFailure(raw string) (string, *time.Duration) {
+// string), retryAfterSeconds (nil unless a JSON integer from 0 to
+// maxRetryAfterSeconds, written without a fraction or an exponent) and
+// rateLimitResetAt (nil unless a JSON string in RFC 3339).
+func parseFailure(raw string) failure {
 	var f runnerFailure
 	if json.Unmarshal([]byte(raw), &f) != nil {
-		return "", nil
+		return failure{}
 	}
 	var class string
 	if json.Unmarshal(f.FailureClass, &class) != nil {
 		class = ""
 	}
-	return class, retryAfter(f.RetryAfterSeconds)
+	return failure{class: class, retryAfter: retryAfter(f.RetryAfterSeconds), resetAt: resetAt(f.RateLimitResetAt)}
+}
+
+func resetAt(raw json.RawMessage) *time.Time {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return nil
+	}
+	t = t.UTC()
+	return &t
 }
 
 func retryAfter(raw json.RawMessage) *time.Duration {
