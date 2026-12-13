@@ -125,8 +125,12 @@ type Build struct {
 	TaskUID string
 	// Attempt counts from 1; Insert stores 1 when it is zero.
 	Attempt int
-	Result  json.RawMessage
-	Reason  string
+	// RateLimitedAttempts counts the attempts before Attempt that ended
+	// on a GitHub rate limit and do not count against maxAttempts; below
+	// Attempt (counted as at least 1).
+	RateLimitedAttempts int
+	Result              json.RawMessage
+	Reason              string
 	// FirstSeenAt is when a branch-head row's first request arrived; nil
 	// for a manual build.
 	FirstSeenAt *time.Time
@@ -152,6 +156,9 @@ func (b Build) Validate() error {
 		return fmt.Errorf("%w %s: unknown state %q", ErrInvalid, b.ID, b.State)
 	case b.Attempt < 0:
 		return fmt.Errorf("%w %s: attempt %d is negative", ErrInvalid, b.ID, b.Attempt)
+	case b.RateLimitedAttempts < 0 || b.RateLimitedAttempts >= max(b.Attempt, 1):
+		return fmt.Errorf("%w %s: rate-limited attempts %d not in [0, attempt %d)",
+			ErrInvalid, b.ID, b.RateLimitedAttempts, max(b.Attempt, 1))
 	case b.Result != nil && !json.Valid(b.Result):
 		return fmt.Errorf("%w %s: result is not JSON", ErrInvalid, b.ID)
 	}
@@ -165,7 +172,7 @@ func (b Build) Validate() error {
 
 const buildColumns = `id, image, environment, kind, ref, branch, sha, state, requested_by,
 	source, not_before, created_at, started_at, finished_at, task_name, attempt, result, reason, first_seen_at, merged_ids,
-	cancelled_by, task_uid`
+	cancelled_by, task_uid, rate_limited_attempts`
 
 // Insert stores a new build; ErrExists when its id is taken.
 func (s *Store) Insert(ctx context.Context, b Build) error {
@@ -179,11 +186,11 @@ func (s *Store) Insert(ctx context.Context, b Build) error {
 	}
 	_, err := s.pool.Exec(ctx, `INSERT INTO builds (`+buildColumns+`)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, coalesce($12, now()),
-			$13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+			$13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
 		b.ID, b.Image, b.Environment, b.Kind, b.Ref, null(b.Branch), null(b.SHA), b.State,
 		b.RequestedBy, b.Source, b.NotBefore, created, b.StartedAt, b.FinishedAt,
 		null(b.TaskName), attempt, nullJSON(b.Result), null(b.Reason), b.FirstSeenAt, ids(b.MergedIDs),
-		null(b.CancelledBy), null(b.TaskUID))
+		null(b.CancelledBy), null(b.TaskUID), b.RateLimitedAttempts)
 	return uniqueErr(err, b.ID)
 }
 
@@ -237,7 +244,8 @@ func scanBuild(row pgx.CollectableRow) (Build, error) {
 	var result []byte
 	err := row.Scan(&b.ID, &b.Image, &b.Environment, &b.Kind, &b.Ref, &branch, &sha, &b.State,
 		&b.RequestedBy, &b.Source, &b.NotBefore, &b.CreatedAt, &b.StartedAt, &b.FinishedAt,
-		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs, &cancelledBy, &taskUID)
+		&taskName, &b.Attempt, &result, &reason, &b.FirstSeenAt, &b.MergedIDs, &cancelledBy, &taskUID,
+		&b.RateLimitedAttempts)
 	if len(b.MergedIDs) == 0 {
 		b.MergedIDs = nil
 	}

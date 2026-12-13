@@ -88,7 +88,7 @@ the dispatch key, API token and webhook secret files are read per request
 | `FONDERIE_LUCARNE_CLUSTER` | unset | the cluster name Lucarne serves (its `cluster`, a DNS label), set with `FONDERIE_LUCARNE_URL` |
 | `FONDERIE_SILLAGE_URL` | unset | Sillage's base URL (`https://sillage.spe.quebec`): each build's `links.sillage` (below); unset, none |
 | `FONDERIE_RETRY_BASE_DELAY` | `1m` | how long a failed branch-head build waits before its second attempt; each later attempt waits twice the one before (a Go duration, positive) |
-| `FONDERIE_RETRY_MAX_DELAY` | `30m` | the longest wait before a retry, a registry's requested delay included (a Go duration, positive, not below `FONDERIE_RETRY_BASE_DELAY`) |
+| `FONDERIE_RETRY_MAX_DELAY` | `30m` | the longest wait before a retry, a registry's requested delay included (a Go duration, positive, not below `FONDERIE_RETRY_BASE_DELAY`); a GitHub rate limit's wait for its reset is capped at 2 hours instead ("Retries", below) |
 | `FONDERIE_MAX_RUNNING_BUILDS` | `3` | how many builds run at once across every image and environment (a positive integer); the others stay queued (below) |
 
 **Running builds.** At most `FONDERIE_MAX_RUNNING_BUILDS` builds run at
@@ -113,9 +113,18 @@ long instead when it is longer, still within `FONDERIE_RETRY_MAX_DELAY`.
 Any other failure (no `failureClass`, another class, a Task that ended
 without a result, past its deadline or deleted) waits the doubling delay
 alone, and so does a rate limit without a valid `retryAfterSeconds` (a
-string, a negative or fractional number). A newer head merged into a
-waiting retry restarts it at attempt 1, due at once when nothing is ahead
-of it in its queue.
+string, a negative or fractional number). When the result says
+`"failureClass": "github-rate-limited"` (a GitHub API call, the pin PR at
+`promote` included, refused for the shared App installation's rate limit)
+with a `rateLimitResetAt` (RFC 3339) or, without one, a
+`retryAfterSeconds`, the retry waits for that reset plus 15 seconds, at
+most 2 hours, and at once when the reset is already past; that attempt
+counts neither against `onPush.maxAttempts` nor in the doubling delay
+(the build's `rateLimitedAttempts` counts them), and its reason is
+`attempt <n> rate limited by GitHub, retrying at <retry>: <cause>` (its
+`notBefore`, RFC 3339 UTC). Such a rate limit without either field is a
+plain failure. A newer head merged into a waiting retry restarts it at
+attempt 1, due at once when nothing is ahead of it in its queue.
 
 `FONDERIE_BUILDKIT_SERVERS` and `FONDERIE_BUILDKIT_CERT_DIR` are set
 together (probes on) or both left unset (probes off); one without the other
@@ -323,7 +332,7 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 {"id": "20261128-120000-ab12", "image": "puckdb", "environment": "hollingsworth",
  "kind": "manual", "ref": "main", "branch": "main", "sha": "<40 hex>",
  "state": "running", "reason": "...", "requestedBy": "eric", "source": "api",
- "attempt": 1, "taskName": "img-puckdb-...", "createdAt": "...",
+ "attempt": 2, "rateLimitedAttempts": 1, "taskName": "img-puckdb-...", "createdAt": "...",
  "notBefore": "...", "firstSeenAt": "...", "startedAt": "...", "finishedAt": "...",
  "cancelledBy": "...", "mergedIds": ["..."], "result": {"status": "..."},
  "links": {"lucarne": "https://lucarne.spe.quebec/runs/<cluster>/kelos-agents/<Task UID>",
@@ -339,8 +348,9 @@ until <notBefore>` (RFC 3339 UTC); it is computed when the build is shown,
 so a stream event keeps it until the next event even after the window
 ends.
 A retried build is `queued` at its next `attempt`, with the reason
-`attempt <n> failed: <cause>` and its retry time as `notBefore`
-("Retries", above).
+`attempt <n> failed: <cause>` (or, after a GitHub rate limit, `attempt
+<n> rate limited by GitHub, retrying at <notBefore>: <cause>`)
+and its retry time as `notBefore` ("Retries", above).
 
 `links` points at the build's current Task (its latest attempt; a retry
 clears them until the next Task exists): `lucarne` is the run in Lucarne,
@@ -461,8 +471,8 @@ Tasks then pass the admission policy as the template's profile allows.
 One database `fonderie` and one login role `fonderie` that owns its schema
 (it runs the DDL of `migrate` and the queries of `serve`); no other role is
 needed. Tables: `schema_migrations` (applied versions) and `builds` (the
-queues and their history, with who cancelled what and each build's
-current Task name and UID).
+queues and their history, with who cancelled what, each build's current
+Task name and UID, and how many of its attempts GitHub rate-limited).
 
 ## Image
 

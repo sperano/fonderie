@@ -17,7 +17,10 @@ import (
 // once the scheduler's Backoff delay for the failed attempt has passed
 // (persisted as its not_before, so it holds across a restart), until its
 // image's maxAttempts; the last failure is recorded
-// failed with reason retry-exhausted. It is not retried when a newer head
+// failed with reason retry-exhausted. A GitHub rate limit the runner gave
+// a reset for is retried once it resets instead (rateLimitedRetry), and
+// that attempt counts neither against maxAttempts nor in the Backoff. It
+// is not retried when a newer head
 // of its branch is already pending: that row builds instead. A manual
 // build is never retried. ErrNotRunning when the build is not running or
 // result names another Task than the build's.
@@ -49,17 +52,19 @@ func (s *Scheduler) failHead(ctx context.Context, b store.Build, result Result) 
 		return err
 	}
 	_, newer := pendingHead(active, keyOf(b), b.Branch)
+	reset, rateLimited := githubReset(result, now)
+	counted := b.Attempt - b.RateLimitedAttempts
 	switch {
 	case newer:
 		return s.store.Update(ctx, finish(b, store.StateFailed, result.Reason, result.Detail, now))
-	case b.Attempt >= s.maxAttempts(b):
+	case rateLimited:
+		return s.store.Update(ctx, rateLimitedRetry(b, result, reset, now))
+	case counted >= s.maxAttempts(b):
 		return s.store.Update(ctx, finish(b, store.StateFailed, ReasonRetryExhausted, result.Detail, now))
 	}
-	retry := b
-	retry.State, retry.Attempt = store.StateQueued, b.Attempt+1
+	retry := queuedRetry(b)
 	retry.Reason = fmt.Sprintf("attempt %d failed: %s", b.Attempt, result.Reason)
-	retry.StartedAt, retry.TaskName, retry.TaskUID, retry.Result = nil, "", "", nil
-	retry.NotBefore = ptr(now.Add(s.backoff.Delay(b.Attempt, result)))
+	retry.NotBefore = ptr(now.Add(s.backoff.Delay(counted, result)))
 	return s.store.Update(ctx, retry)
 }
 

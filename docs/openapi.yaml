@@ -52,6 +52,13 @@ components:
         requestedBy: {type: string}
         source: {type: string, enum: [api, push, reconcile]}
         attempt: {type: integer, minimum: 1}
+        rateLimitedAttempts:
+          type: integer
+          minimum: 1
+          description: >-
+            how many attempts before `attempt` GitHub rate-limited; they
+            waited for its reset and do not count against the image's
+            maxAttempts. Left out when none
         taskName: {type: string}
         createdAt: {type: string, format: date-time}
         notBefore:

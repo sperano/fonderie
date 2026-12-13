@@ -113,12 +113,16 @@ type Result struct {
 	// Detail is the runner's result JSON, stored as the build's result.
 	Detail json.RawMessage
 	// FailureClass is the runner's failureClass of a failure: empty when
-	// it gave none (or a malformed one), FailureRegistryRateLimited for
-	// the one class the scheduler knows.
+	// it gave none (or a malformed one); FailureRegistryRateLimited and
+	// FailureGitHubRateLimited are the classes the scheduler knows.
 	FailureClass string
-	// RetryAfter is the delay the runner reported the registry asked for
+	// RetryAfter is the delay the runner reported before a retry may work
 	// (retryAfterSeconds); nil when it gave none (or a malformed one).
 	RetryAfter *time.Duration
+	// RateLimitResetAt is when the GitHub rate limit of a
+	// FailureGitHubRateLimited failure resets (rateLimitResetAt); nil
+	// when the runner gave none (or a malformed one).
+	RateLimitResetAt *time.Time
 }
 
 // Task names a build's Task: its UID is empty when the API did not give

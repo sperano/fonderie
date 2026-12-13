@@ -16,18 +16,21 @@ const jsonContentType = "application/json; charset=utf-8"
 // buildJSON is a build as the API shows it; the optional fields are left
 // out when unset. Times are UTC, RFC 3339.
 type buildJSON struct {
-	ID          string          `json:"id"`
-	Image       string          `json:"image"`
-	Environment string          `json:"environment"`
-	Kind        store.Kind      `json:"kind"`
-	Ref         string          `json:"ref"`
-	Branch      string          `json:"branch,omitempty"`
-	SHA         string          `json:"sha,omitempty"`
-	State       store.State     `json:"state"`
-	Reason      string          `json:"reason,omitempty"`
-	RequestedBy string          `json:"requestedBy"`
-	Source      store.Source    `json:"source"`
-	Attempt     int             `json:"attempt"`
+	ID          string       `json:"id"`
+	Image       string       `json:"image"`
+	Environment string       `json:"environment"`
+	Kind        store.Kind   `json:"kind"`
+	Ref         string       `json:"ref"`
+	Branch      string       `json:"branch,omitempty"`
+	SHA         string       `json:"sha,omitempty"`
+	State       store.State  `json:"state"`
+	Reason      string       `json:"reason,omitempty"`
+	RequestedBy string       `json:"requestedBy"`
+	Source      store.Source `json:"source"`
+	Attempt     int          `json:"attempt"`
+	// RateLimited is how many earlier attempts GitHub rate-limited (not
+	// counted against maxAttempts).
+	RateLimited int             `json:"rateLimitedAttempts,omitempty"`
 	TaskName    string          `json:"taskName,omitempty"`
 	CreatedAt   time.Time       `json:"createdAt"`
 	NotBefore   *time.Time      `json:"notBefore,omitempty"`
@@ -54,7 +57,8 @@ func toBuildJSON(b store.Build, now time.Time, lc links.Config) buildJSON {
 		ID: b.ID, Image: b.Image, Environment: b.Environment, Kind: b.Kind, Ref: b.Ref,
 		Branch: b.Branch, SHA: b.SHA, State: b.State, Reason: queue.ShownReason(b, now),
 		RequestedBy: b.RequestedBy, Source: b.Source, Attempt: b.Attempt, TaskName: b.TaskName,
-		CreatedAt: b.CreatedAt.UTC(), NotBefore: utc(b.NotBefore), FirstSeenAt: utc(b.FirstSeenAt),
+		RateLimited: b.RateLimitedAttempts,
+		CreatedAt:   b.CreatedAt.UTC(), NotBefore: utc(b.NotBefore), FirstSeenAt: utc(b.FirstSeenAt),
 		StartedAt: utc(b.StartedAt), FinishedAt: utc(b.FinishedAt), CancelledBy: b.CancelledBy,
 		MergedIDs: b.MergedIDs, Result: b.Result,
 	}
