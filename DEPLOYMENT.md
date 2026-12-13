@@ -88,7 +88,7 @@ the dispatch key, API token and webhook secret files are read per request
 | `FONDERIE_LUCARNE_CLUSTER` | unset | the cluster name Lucarne serves (its `cluster`, a DNS label), set with `FONDERIE_LUCARNE_URL` |
 | `FONDERIE_SILLAGE_URL` | unset | Sillage's base URL (`https://sillage.spe.quebec`): each build's `links.sillage` (below); unset, none |
 | `FONDERIE_RETRY_BASE_DELAY` | `1m` | how long a failed branch-head build waits before its second attempt; each later attempt waits twice the one before (a Go duration, positive) |
-| `FONDERIE_RETRY_MAX_DELAY` | `30m` | the longest wait before a retry, a registry's requested delay included (a Go duration, positive, not below `FONDERIE_RETRY_BASE_DELAY`) |
+| `FONDERIE_RETRY_MAX_DELAY` | `30m` | the longest wait before a retry, a registry's requested delay included (a Go duration, positive, not below `FONDERIE_RETRY_BASE_DELAY`); a GitHub rate limit's wait for its reset is capped at 2 hours instead ("Retries", below) |
 | `FONDERIE_MAX_RUNNING_BUILDS` | `3` | how many builds run at once across every image and environment (a positive integer); the others stay queued (below) |
 
 **Running builds.** At most `FONDERIE_MAX_RUNNING_BUILDS` builds run at
@@ -121,8 +121,8 @@ with a `rateLimitResetAt` (RFC 3339) or, without one, a
 most 2 hours, and at once when the reset is already past; that attempt
 counts neither against `onPush.maxAttempts` nor in the doubling delay
 (the build's `rateLimitedAttempts` counts them), and its reason is
-`attempt <n> rate limited by GitHub, retrying after its reset at <reset>:
-<cause>` (RFC 3339 UTC). Such a rate limit without either field is a
+`attempt <n> rate limited by GitHub, retrying at <retry>: <cause>` (its
+`notBefore`, RFC 3339 UTC). Such a rate limit without either field is a
 plain failure. A newer head merged into a waiting retry restarts it at
 attempt 1, due at once when nothing is ahead of it in its queue.
 
@@ -332,7 +332,7 @@ A build (optional fields are left out when unset; times are UTC RFC 3339):
 {"id": "20261128-120000-ab12", "image": "puckdb", "environment": "hollingsworth",
  "kind": "manual", "ref": "main", "branch": "main", "sha": "<40 hex>",
  "state": "running", "reason": "...", "requestedBy": "eric", "source": "api",
- "attempt": 1, "rateLimitedAttempts": 1, "taskName": "img-puckdb-...", "createdAt": "...",
+ "attempt": 2, "rateLimitedAttempts": 1, "taskName": "img-puckdb-...", "createdAt": "...",
  "notBefore": "...", "firstSeenAt": "...", "startedAt": "...", "finishedAt": "...",
  "cancelledBy": "...", "mergedIds": ["..."], "result": {"status": "..."},
  "links": {"lucarne": "https://lucarne.spe.quebec/runs/<cluster>/kelos-agents/<Task UID>",
@@ -349,7 +349,7 @@ so a stream event keeps it until the next event even after the window
 ends.
 A retried build is `queued` at its next `attempt`, with the reason
 `attempt <n> failed: <cause>` (or, after a GitHub rate limit, `attempt
-<n> rate limited by GitHub, retrying after its reset at <reset>: <cause>`)
+<n> rate limited by GitHub, retrying at <notBefore>: <cause>`)
 and its retry time as `notBefore` ("Retries", above).
 
 `links` points at the build's current Task (its latest attempt; a retry

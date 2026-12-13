@@ -22,9 +22,9 @@ const GitHubRateLimitMargin = 15 * time.Second
 const GitHubRateLimitMaxWait = 2 * time.Hour
 
 // GitHubRateLimitReasonFormat is a retried build's reason after an attempt
-// GitHub rate-limited: the attempt, the reset in RFC 3339 UTC, the
-// runner's reason.
-const GitHubRateLimitReasonFormat = "attempt %d rate limited by GitHub, retrying after its reset at %s: %s"
+// GitHub rate-limited: the attempt, its retry time (githubRetryAt, the
+// build's NotBefore) in RFC 3339 UTC, the runner's reason.
+const GitHubRateLimitReasonFormat = "attempt %d rate limited by GitHub, retrying at %s: %s"
 
 // githubReset is when the GitHub rate limit that failed result resets:
 // its RateLimitResetAt, else now plus its RetryAfter. ok is false when
@@ -65,8 +65,9 @@ func minTime(a, b time.Time) time.Time {
 func rateLimitedRetry(b store.Build, result Result, reset, now time.Time) store.Build {
 	retry := queuedRetry(b)
 	retry.RateLimitedAttempts = b.RateLimitedAttempts + 1
-	retry.Reason = fmt.Sprintf(GitHubRateLimitReasonFormat, b.Attempt, reset.UTC().Format(time.RFC3339), result.Reason)
-	retry.NotBefore = ptr(githubRetryAt(reset, now))
+	at := githubRetryAt(reset, now)
+	retry.Reason = fmt.Sprintf(GitHubRateLimitReasonFormat, b.Attempt, at.UTC().Format(time.RFC3339), result.Reason)
+	retry.NotBefore = ptr(at)
 	return retry
 }
 

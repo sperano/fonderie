@@ -18,11 +18,11 @@ func githubLimited(reset time.Time) queue.Result {
 		RateLimitResetAt: &reset, RetryAfter: after(time.Hour)}
 }
 
-// limitedReason is the reason of a retry after attempt, rate limited
-// until reset.
-func limitedReason(attempt int, reset time.Time) string {
-	return fmt.Sprintf("attempt %d rate limited by GitHub, retrying after its reset at %s: %s",
-		attempt, reset.UTC().Format(time.RFC3339), promoteLimited)
+// limitedReason is the reason of a retry after attempt, rate limited and
+// retried at retryAt.
+func limitedReason(attempt int, retryAt time.Time) string {
+	return fmt.Sprintf("attempt %d rate limited by GitHub, retrying at %s: %s",
+		attempt, retryAt.UTC().Format(time.RFC3339), promoteLimited)
 }
 
 func wantRateLimited(t *testing.T, b store.Build, n int) {
@@ -41,7 +41,7 @@ func TestAGitHubRateLimitRetriesAtItsResetWithoutUsingAnAttempt(t *testing.T) {
 			reset := h.clock.Now().Add(17 * time.Minute)
 			h.fail(t, "p1", githubLimited(reset))
 			got := h.get(t, "p1")
-			wantState(t, got, store.StateQueued, limitedReason(attempt, reset))
+			wantState(t, got, store.StateQueued, limitedReason(attempt, reset.Add(queue.GitHubRateLimitMargin)))
 			wantRateLimited(t, got, attempt)
 			h.wantRetryAt(t, "p1", attempt+1, reset.Add(queue.GitHubRateLimitMargin))
 		}
@@ -69,7 +69,7 @@ func TestAGitHubRateLimitAfterCountedFailuresIsStillRetried(t *testing.T) {
 		}
 		reset := h.clock.Now().Add(time.Minute)
 		h.fail(t, "p1", githubLimited(reset))
-		wantState(t, h.get(t, "p1"), store.StateQueued, limitedReason(plainAttempts, reset))
+		wantState(t, h.get(t, "p1"), store.StateQueued, limitedReason(plainAttempts, reset.Add(queue.GitHubRateLimitMargin)))
 		h.wantRetryAt(t, "p1", plainAttempts+1, reset.Add(queue.GitHubRateLimitMargin))
 		h.fail(t, "p1", queue.Result{Reason: "bake failed"})
 		wantState(t, h.get(t, "p1"), store.StateFailed, queue.ReasonRetryExhausted)
@@ -85,7 +85,7 @@ func TestAGitHubRateLimitWhoseResetIsPastRetriesAtOnce(t *testing.T) {
 				reset := h.clock.Now().Add(-ago)
 				h.fail(t, "p1", githubLimited(reset))
 				got := h.get(t, "p1")
-				wantState(t, got, store.StateQueued, limitedReason(1, reset))
+				wantState(t, got, store.StateQueued, limitedReason(1, h.clock.Now()))
 				wantTime(t, "not_before", got.NotBefore, h.clock.Now())
 				wantRateLimited(t, got, 1)
 				h.tick(t)
@@ -103,8 +103,9 @@ func TestAGitHubRateLimitWaitIsCapped(t *testing.T) {
 		h.tick(t)
 		reset := h.clock.Now().Add(5 * time.Hour)
 		h.fail(t, "p1", githubLimited(reset))
-		wantState(t, h.get(t, "p1"), store.StateQueued, limitedReason(1, reset))
-		h.wantRetryAt(t, "p1", 2, h.clock.Now().Add(queue.GitHubRateLimitMaxWait))
+		capped := h.clock.Now().Add(queue.GitHubRateLimitMaxWait)
+		wantState(t, h.get(t, "p1"), store.StateQueued, limitedReason(1, capped))
+		h.wantRetryAt(t, "p1", 2, capped)
 	})
 }
 
@@ -116,7 +117,7 @@ func TestAGitHubRateLimitWithoutResetAtWaitsItsRetryAfter(t *testing.T) {
 		h.fail(t, "p1", queue.Result{Reason: promoteLimited, FailureClass: queue.FailureGitHubRateLimited,
 			RetryAfter: after(10 * time.Minute)})
 		got := h.get(t, "p1")
-		wantState(t, got, store.StateQueued, limitedReason(1, reset))
+		wantState(t, got, store.StateQueued, limitedReason(1, reset.Add(queue.GitHubRateLimitMargin)))
 		wantRateLimited(t, got, 1)
 		h.wantRetryAt(t, "p1", 2, reset.Add(queue.GitHubRateLimitMargin))
 	})
